@@ -292,12 +292,21 @@ export default function BuilderView({
     !isGenerating && !isConvertingPdf && (images.length > 0 || prompt.trim().length >= 10);
 
   return (
-    <div className="max-w-[1280px] mx-auto px-6 py-8 md:py-10">
+    <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-6 md:py-10">
       {/* Editorial Intro */}
       <div className="mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E2E5EB] pb-6">
         <div className="max-w-2xl">
           <p className="text-xs font-medium text-[#1E40AF] mb-2">
-            Digital Board Automation · PowerPoint, PDF &amp; LaTeX
+            PPT Maker for Teaching Institutes · Made by{' '}
+            <a
+              href="https://ashishmehar.in/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline decoration-[#93C5FD] hover:text-[#1E3A8A]"
+            >
+              Ashish Mehar
+            </a>{' '}
+            · Bilaspur
           </p>
           <h1
             className="font-display text-3xl md:text-4xl font-bold tracking-tight text-[#111827]"
@@ -306,8 +315,9 @@ export default function BuilderView({
             Turn notes, PDFs, and MCQ sheets into classroom slides
           </h1>
           <p className="mt-2.5 text-[15px] text-[#525B6C] leading-relaxed">
-            Upload photos, PDFs, or Word documents, choose Auto to extract every question, match
-            your institute’s logo colors, and export PPTX, PDF, LaTeX Beamer, or Python decks.
+            Built for coaching classes and teaching institutes in Bilaspur and across India. Upload
+            photos, PDFs, or Word documents, extract bilingual Hindi–English MCQs, match your
+            institute’s colors, and export PPTX, PDF, LaTeX Beamer, or Python decks.
           </p>
         </div>
 
@@ -620,7 +630,7 @@ export default function BuilderView({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 mb-5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 mb-5">
               {PRESET_THEMES.map((theme) => {
                 const active = brandKit.palette.id === theme.id;
                 const isDualTone = Boolean(theme.bookendBg);
@@ -628,7 +638,7 @@ export default function BuilderView({
                   return (
                     <div
                       key={theme.id}
-                      className={`col-span-3 rounded-lg border p-2.5 flex items-center justify-between gap-3 transition-all ${
+                      className={`col-span-2 sm:col-span-3 rounded-lg border p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 transition-all ${
                         active
                           ? 'border-[#1E40AF] ring-2 ring-[#1E40AF]/20 bg-[#F8FAFF]'
                           : 'border-[#E2E5EB] hover:border-[#CBD5E1] bg-white'
@@ -639,7 +649,7 @@ export default function BuilderView({
                         onClick={() => onPaletteSelect(theme)}
                         className="flex items-center gap-3 min-w-0 flex-1 text-left"
                       >
-                        <div className="h-10 w-24 shrink-0 rounded-md overflow-hidden border border-black/10 grid grid-cols-2">
+                        <div className="h-10 w-20 sm:w-24 shrink-0 rounded-md overflow-hidden border border-black/10 grid grid-cols-2">
                           <div
                             className="p-1.5 flex flex-col justify-between"
                             style={{ backgroundColor: theme.bookendBg }}
@@ -817,8 +827,54 @@ export default function BuilderView({
               {recentDecks.length} stored locally
             </span>
           </div>
-          <div className="overflow-x-auto bg-white border border-[#E2E5EB] rounded-xl">
-            <table className="w-full text-left text-sm">
+          {/* Mobile card list */}
+          <div className="sm:hidden space-y-2.5">
+            {recentDecks.map((d) => (
+              <div
+                key={d.id}
+                className="bg-white border border-[#E2E5EB] rounded-xl p-4 flex flex-col gap-2"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-[#111827] leading-snug">
+                      {d.title}
+                    </h3>
+                    <p className="text-xs text-[#64748B] mt-0.5 truncate">
+                      {d.subject} · {d.brandKit.palette.name}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-xs font-mono tabular-nums text-[#334155] bg-[#F1F5F9] px-2 py-0.5 rounded-md">
+                    {d.slides.length} slides
+                  </span>
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-[#ECEFF4]">
+                  <span className="text-[11px] text-[#64748B] capitalize">
+                    {d.deckType.replace('-', ' ')}
+                  </span>
+                  <div className="flex items-center gap-4">
+                    <button
+                      type="button"
+                      onClick={() => onSelectDeck(d)}
+                      className="text-xs font-semibold text-[#1E40AF]"
+                    >
+                      Open
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteRecentDeck(d.id)}
+                      className="text-xs text-[#94A3B8] hover:text-[#DC2626]"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Tablet & Desktop table */}
+          <div className="hidden sm:block overflow-x-auto bg-white border border-[#E2E5EB] rounded-xl">
+            <table className="w-full text-left text-sm min-w-[600px]">
               <thead>
                 <tr className="border-b border-[#ECEFF4] text-xs font-medium text-[#64748B]">
                   <th className="py-3 px-4">Deck title</th>

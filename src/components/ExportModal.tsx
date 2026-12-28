@@ -108,14 +108,14 @@ export default function ExportModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg bg-white border border-[#E2E5EB] rounded-2xl shadow-xl overflow-hidden"
+        className="w-full max-w-lg max-h-[92vh] flex flex-col bg-white border border-[#E2E5EB] rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-[#ECEFF4] flex items-center justify-between gap-4">
+        <div className="shrink-0 px-4 sm:px-6 py-4 border-b border-[#ECEFF4] flex items-center justify-between gap-4">
           <div className="min-w-0">
             <h2 className="font-display text-lg font-semibold text-[#111827]">
               Export deck
@@ -128,13 +128,13 @@ export default function ExportModal({
             type="button"
             onClick={onClose}
             aria-label="Close export modal"
-            className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F1F5F9]"
+            className="p-2 rounded-lg text-[#64748B] hover:bg-[#F1F5F9] shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="p-6 space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4">
           <div className="space-y-2">
             <div className="text-xs font-medium text-[#334155]">
               MCQ answer mode (applies to PPTX, PDF &amp; 4K PNG)
@@ -229,7 +229,7 @@ export default function ExportModal({
               )}
             </button>
 
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={handle4kPng}
@@ -272,7 +272,7 @@ export default function ExportModal({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={handlePython}

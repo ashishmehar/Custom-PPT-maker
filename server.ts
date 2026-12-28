@@ -796,6 +796,11 @@ function getDeckTypeGuide(deckType: string): string {
 
 async function createServer() {
   const app = express();
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '45mb' }));
 
   app.get('/api/health', (_req, res) => {

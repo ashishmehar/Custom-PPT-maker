@@ -3,9 +3,19 @@ import BrandKitView from './components/BrandKitView';
 import BuilderView from './components/BuilderView';
 import CodeExportView from './components/CodeExportView';
 import ExportModal from './components/ExportModal';
+import HomeView from './components/HomeView';
+import LegalPages from './components/LegalPages';
+import SiteFooter from './components/SiteFooter';
 import SlideStudioView from './components/SlideStudioView';
 import { DEFAULT_BRAND_KIT, SAMPLE_DECK } from './data/presets';
 import { buildTribalHeritageTemplateDeck } from './data/templateLibrary';
+import {
+  applyDocumentMeta,
+  pathToView,
+  ROUTES,
+  SITE_BRAND,
+  WORKSPACE_NAV_VIEWS,
+} from './utils/seo';
 import {
   AppView,
   BrandKit,
@@ -43,15 +53,47 @@ function saveJson<T>(key: string, value: T) {
   }
 }
 
-const NAV_ITEMS: Array<{ id: AppView; label: string }> = [
-  { id: 'builder', label: 'Builder' },
-  { id: 'studio', label: 'Slide Studio' },
-  { id: 'brand', label: 'Brand Kit' },
-  { id: 'code', label: 'Code Export' },
-];
+const NAV_ITEMS: Array<{ id: AppView; label: string; path: string }> = WORKSPACE_NAV_VIEWS.map(
+  (id) => ({
+    id,
+    label: ROUTES[id].label,
+    path: ROUTES[id].path,
+  }),
+);
 
 export default function App() {
-  const [view, setView] = useState<AppView>('builder');
+  const [view, setViewState] = useState<AppView>(() =>
+    typeof window !== 'undefined' ? pathToView(window.location.pathname) : 'home',
+  );
+
+  const navigate = (nextView: AppView, replace = false) => {
+    setViewState(nextView);
+    if (typeof window !== 'undefined') {
+      const targetPath = ROUTES[nextView].path;
+      if (window.location.pathname !== targetPath) {
+        if (replace) {
+          window.history.replaceState({ view: nextView }, '', targetPath);
+        } else {
+          window.history.pushState({ view: nextView }, '', targetPath);
+        }
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  };
+
+  const setView = (nextView: AppView) => navigate(nextView);
+
+  useEffect(() => {
+    applyDocumentMeta(view);
+  }, [view]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setViewState(pathToView(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [brandKit, setBrandKit] = useState<BrandKit>(() =>
     loadJson<BrandKit>(STORAGE_KEYS.brandKit, DEFAULT_BRAND_KIT),
   );
@@ -536,53 +578,113 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F7F9] text-[#111827]">
-      {/* Strict 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 h-[61px] bg-white border-b border-[#E2E5EB] px-6 flex items-center justify-between gap-8">
-        {/* Zone 1: Single text wordmark */}
-        <button
-          type="button"
-          onClick={() => setView('builder')}
-          className="font-display text-lg font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          BoardDeck
-        </button>
+      {/* Responsive 3-Zone Top Bar (2 rows on mobile, single 61px row on md+) */}
+      <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-[#E2E6EE]">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-[56px] md:h-[62px] flex items-center justify-between gap-3 md:gap-6">
+          {/* Zone 1: Clean single-element monogram + wordmark linking to Home */}
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              setView('home');
+            }}
+            className="inline-flex items-center gap-2.5 font-display text-[17px] sm:text-[18px] font-semibold tracking-[-0.02em] text-[#0F172A] hover:text-[#1E40AF] transition-colors whitespace-nowrap shrink-0"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="w-6 h-6 shrink-0"
+              fill="none"
+            >
+              <rect width="24" height="24" rx="6" fill="#0F172A" />
+              <rect x="4.5" y="6" width="15" height="10.5" rx="1.5" stroke="#FFFFFF" strokeWidth="1.5" />
+              <rect x="7" y="9" width="6.5" height="1.5" rx="0.75" fill="#60A5FA" />
+              <rect x="7" y="12" width="10" height="1.4" rx="0.7" fill="#FFFFFF" fillOpacity="0.78" />
+              <path d="M9.5 18.5h5" stroke="#94A3B8" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+            <span>{SITE_BRAND.appName}</span>
+          </a>
 
-        {/* Zone 2: 4 clean single-line nav links */}
-        <nav className="flex items-center gap-6 overflow-x-auto">
+          {/* Zone 2 (Desktop / Tablet landscape): inline page links */}
+          <nav aria-label="Main pages" className="hidden md:flex items-center gap-6">
+            {NAV_ITEMS.map((item) => {
+              const active = view === item.id;
+              return (
+                <a
+                  key={item.id}
+                  href={item.path}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setView(item.id);
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  className={`relative py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    active ? 'text-[#111827]' : 'text-[#64748B] hover:text-[#111827]'
+                  }`}
+                >
+                  {item.label}
+                  {active && (
+                    <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#1E40AF]" />
+                  )}
+                </a>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: 1 primary action */}
+          <div className="shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsExportOpen(true)}
+              className="px-3.5 sm:px-4 py-2 text-xs font-semibold text-white bg-[#1E40AF] rounded-lg hover:bg-[#1E3A8A] transition-colors whitespace-nowrap shrink-0"
+            >
+              Export Deck
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile / Portrait-Phone 4-tab bar */}
+        <nav
+          aria-label="Mobile pages"
+          className="md:hidden grid grid-cols-4 border-t border-[#ECEFF4] bg-white"
+        >
           {NAV_ITEMS.map((item) => {
             const active = view === item.id;
             return (
-              <button
+              <a
                 key={item.id}
-                type="button"
-                onClick={() => setView(item.id)}
-                className={`relative py-4 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  active ? 'text-[#111827]' : 'text-[#64748B] hover:text-[#111827]'
+                href={item.path}
+                onClick={(e) => {
+                  e.preventDefault();
+                  setView(item.id);
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`relative py-2.5 text-center text-[11px] sm:text-xs font-medium transition-colors truncate px-1 ${
+                  active ? 'text-[#1E40AF] font-semibold' : 'text-[#64748B]'
                 }`}
               >
                 {item.label}
                 {active && (
-                  <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[#1E40AF]" />
+                  <span className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-[#1E40AF]" />
                 )}
-              </button>
+              </a>
             );
           })}
         </nav>
-
-        {/* Zone 3: 1 primary action */}
-        <div className="shrink-0">
-          <button
-            type="button"
-            onClick={() => setIsExportOpen(true)}
-            className="px-4 py-2 text-xs font-semibold text-white bg-[#1E40AF] rounded-lg hover:bg-[#1E3A8A] transition-colors whitespace-nowrap shrink-0"
-          >
-            Export Deck
-          </button>
-        </div>
       </header>
 
       {/* Main Content */}
       <div className="flex-1">
+        {view === 'home' && (
+          <HomeView
+            brandKit={brandKit}
+            recentDecks={recentDecks}
+            onNavigate={setView}
+            onSelectDeck={handleSelectDeck}
+            onOpenTemplate={handleOpenTribalTemplate}
+          />
+        )}
+
         {view === 'builder' && (
           <BuilderView
             brandKit={brandKit}
@@ -622,7 +724,17 @@ export default function App() {
         )}
 
         {view === 'code' && <CodeExportView deck={activeDeck} />}
+
+        {(view === 'about' ||
+          view === 'privacy' ||
+          view === 'terms' ||
+          view === 'disclaimer' ||
+          view === 'contact') && (
+          <LegalPages view={view} onNavigate={setView} />
+        )}
       </div>
+
+      {view !== 'studio' && <SiteFooter activeView={view} onNavigate={setView} />}
 
       <ExportModal
         deck={activeDeck}

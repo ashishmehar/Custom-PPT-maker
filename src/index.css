@@ -2,9 +2,10 @@
 @import "katex/dist/katex.min.css";
 
 @theme {
-  --font-display: "Poppins", "Noto Sans Devanagari", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "Poppins", "Noto Sans Devanagari", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", "Poppins", "Noto Sans Devanagari", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Google Sans Flex", "Noto Sans Devanagari", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "Google Sans Flex", "Noto Sans Devanagari", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-slide: "Poppins", "Noto Sans Devanagari", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 @layer base {
@@ -13,8 +14,17 @@
     background-color: #f6f7f9;
     color: #111827;
     font-family: var(--font-sans);
+    font-optical-sizing: auto;
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a {
+    touch-action: manipulation;
   }
 
   h1,
@@ -22,7 +32,47 @@
   h3,
   .font-display {
     font-family: var(--font-display);
+    font-optical-sizing: auto;
   }
+}
+
+/* Strictly preserve Google Poppins inside all classroom slides & previews */
+.slide-canvas-root,
+.slide-canvas-root h1,
+.slide-canvas-root h2,
+.slide-canvas-root h3,
+.slide-canvas-root h4,
+.slide-canvas-root p,
+.slide-canvas-root span,
+.slide-canvas-root div,
+.slide-canvas-root li,
+.slide-canvas-root td,
+.slide-canvas-root th,
+.slide-canvas-root .font-display,
+.slide-canvas-root .font-sans {
+  font-family: var(--font-slide);
+}
+
+/* Quiet glacial sky-blue atmospheric hero wash suited for light screens */
+.hero-atmosphere {
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(65% 85% at 88% 18%, rgba(191, 219, 254, 0.55) 0%, rgba(219, 234, 254, 0.25) 45%, rgba(255, 255, 255, 0) 78%),
+    radial-gradient(50% 65% at 14% 8%, rgba(224, 242, 254, 0.45) 0%, rgba(255, 255, 255, 0) 70%);
+}
+
+/* Crisp hairline surface with subtle neutral depth */
+.card-surface {
+  background-color: #ffffff;
+  border: 1px solid #e2e6ee;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.card-surface-hover:hover {
+  border-color: rgba(30, 64, 175, 0.38);
+  box-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.14);
+  transform: translateY(-2px);
 }
 
 .tabular-nums {

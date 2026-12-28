@@ -16,6 +16,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { GeneratedDeck, McqOption, Slide, SlideLayout } from '../types/deck';
 import SlideCanvas from './SlideCanvas';
+import ResponsiveSlideFrame from './ResponsiveSlideFrame';
 import {
   DEFAULT_FONT_SCALE,
   MAX_FONT_SCALE,
@@ -66,6 +67,7 @@ export default function SlideStudioView({
   const [refineError, setRefineError] = useState<string | null>(null);
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [slideQuery, setSlideQuery] = useState('');
+  const [mobileTab, setMobileTab] = useState<'stage' | 'slides' | 'edit'>('stage');
 
   const safeIndex = Math.min(selectedIndex, Math.max(0, deck.slides.length - 1));
   const currentSlide = deck.slides[safeIndex];
@@ -483,10 +485,10 @@ export default function SlideStudioView({
 
   return (
     <>
-      <div className="h-[calc(100vh-61px)] min-h-[640px] flex flex-col bg-[#F6F7F9]">
+      <div className="min-h-[calc(100vh-98px)] lg:h-[calc(100vh-61px)] lg:min-h-[640px] flex flex-col bg-[#F6F7F9]">
         {/* Studio Toolbar */}
-        <div className="shrink-0 px-5 py-2.5 bg-white border-b border-[#E2E5EB] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="shrink-0 px-3 sm:px-5 py-2.5 bg-white border-b border-[#E2E5EB] flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 sm:flex-initial">
             <input
               type="text"
               value={deck.title}
@@ -494,17 +496,17 @@ export default function SlideStudioView({
                 onUpdateDeck({ ...deck, title: e.target.value, updatedAt: new Date().toISOString() })
               }
               aria-label="Deck title"
-              className="font-display text-sm md:text-base font-semibold text-[#111827] bg-transparent border border-transparent hover:border-[#E2E5EB] focus:border-[#1E40AF] focus:outline-none rounded px-2 py-1 truncate max-w-[320px]"
+              className="font-display text-sm md:text-base font-semibold text-[#111827] bg-transparent border border-transparent hover:border-[#E2E5EB] focus:border-[#1E40AF] focus:outline-none rounded px-1.5 sm:px-2 py-1 truncate w-full sm:w-auto sm:max-w-[260px] lg:max-w-[320px]"
             />
-            <span className="hidden sm:inline text-xs text-[#64748B] whitespace-nowrap tabular-nums">
+            <span className="hidden xl:inline text-xs text-[#64748B] whitespace-nowrap tabular-nums">
               {deck.slides.length} slides · {deck.brandKit.palette.name}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Global text size control — applies to all slides & exports */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 w-full sm:w-auto justify-between sm:justify-end">
+            {/* Global text size control — visible on mobile, tablet & desktop */}
             <div
-              className="hidden md:flex items-center rounded-lg border border-[#E2E5EB] bg-white overflow-hidden"
+              className="flex items-center rounded-lg border border-[#E2E5EB] bg-white overflow-hidden"
               title="Change text size on all slides at once"
             >
               <button
@@ -533,7 +535,7 @@ export default function SlideStudioView({
                     updatedAt: new Date().toISOString(),
                   })
                 }
-                className="px-2 py-1.5 text-[11px] font-medium text-[#111827] tabular-nums hover:bg-[#F8FAFC] min-w-[44px]"
+                className="px-1.5 sm:px-2 py-1.5 text-[11px] font-medium text-[#111827] tabular-nums hover:bg-[#F8FAFC] min-w-[40px] sm:min-w-[44px]"
               >
                 {Math.round(normalizeFontScale(deck.brandKit.fontScale) * 100)}%
               </button>
@@ -555,38 +557,80 @@ export default function SlideStudioView({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowAnswers((v) => !v)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
-            >
-              {showAnswers ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-              {showAnswers ? 'Answers visible' : 'Answers hidden'}
-            </button>
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAnswers((v) => !v)}
+                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
+              >
+                {showAnswers ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">
+                  {showAnswers ? 'Answers visible' : 'Answers hidden'}
+                </span>
+                <span className="sm:hidden">{showAnswers ? 'Ans ON' : 'Ans OFF'}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setIsPresenting(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E2E5EB] bg-white text-[#111827] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-              Present
-            </button>
+              <button
+                type="button"
+                onClick={() => setIsPresenting(true)}
+                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border border-[#E2E5EB] bg-white text-[#111827] hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                <span>Present</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={onOpenExport}
-              className="hidden sm:inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#1E40AF] text-white hover:bg-[#1E3A8A] whitespace-nowrap shrink-0"
-            >
-              Download PPTX / PDF
-            </button>
+              <button
+                type="button"
+                onClick={onOpenExport}
+                className="hidden md:inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#1E40AF] text-white hover:bg-[#1E3A8A] whitespace-nowrap shrink-0"
+              >
+                Download PPTX / PDF
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* 3-Pane Studio Workspace */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12">
+        {/* Mobile & Tablet Workspace Switcher (<lg) */}
+        <div
+          role="tablist"
+          aria-label="Slide Studio panels"
+          className="lg:hidden grid grid-cols-3 bg-white border-b border-[#E2E5EB] px-3 py-2 gap-1.5 shrink-0"
+        >
+          {(
+            [
+              { id: 'stage', label: 'Preview' },
+              { id: 'slides', label: `Slides (${deck.slides.length})` },
+              { id: 'edit', label: `Edit #${safeIndex + 1}` },
+            ] as const
+          ).map((t) => {
+            const active = mobileTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMobileTab(t.id)}
+                className={`py-2 px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate ${
+                  active
+                    ? 'bg-[#1E40AF] text-white shadow-xs'
+                    : 'bg-[#F1F5F9] text-[#525B6C] hover:text-[#111827]'
+                }`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 3-Pane Studio Workspace (tabbed on mobile/tablet, 3-column on lg+) */}
+        <div className="flex-1 lg:min-h-0 grid grid-cols-1 lg:grid-cols-12">
           {/* Left Rail: Slide Thumbnails */}
-          <aside className="lg:col-span-2 border-r border-[#E2E5EB] bg-white flex flex-col min-h-0">
+          <aside
+            className={`${
+              mobileTab === 'slides' ? 'flex' : 'hidden'
+            } lg:flex lg:col-span-2 lg:border-r border-[#E2E5EB] bg-white flex-col lg:min-h-0`}
+          >
             <div className="p-3 border-b border-[#ECEFF4] flex items-center justify-between gap-2 relative">
               <span className="text-xs font-semibold text-[#334155] tabular-nums">
                 Slides ({deck.slides.length})
@@ -601,7 +645,7 @@ export default function SlideStudioView({
               </button>
 
               {showAddMenu && (
-                <div className="absolute right-3 top-10 z-20 w-52 max-h-80 overflow-y-auto bg-white border border-[#E2E5EB] rounded-lg shadow-lg py-1">
+                <div className="absolute right-3 top-10 z-20 w-56 max-h-72 overflow-y-auto bg-white border border-[#E2E5EB] rounded-lg shadow-lg py-1">
                   {LAYOUT_OPTIONS.map((opt) => (
                     <button
                       key={opt.value}
@@ -642,9 +686,9 @@ export default function SlideStudioView({
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+            <div className="flex-1 lg:overflow-y-auto p-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-1 gap-2.5">
               {indexedSlides.length === 0 ? (
-                <p className="text-[11px] text-[#64748B] text-center py-6">
+                <p className="col-span-full text-[11px] text-[#64748B] text-center py-6">
                   No slides match &ldquo;{slideQuery}&rdquo;.
                 </p>
               ) : (
@@ -654,7 +698,10 @@ export default function SlideStudioView({
                     <button
                       key={slide.id}
                       type="button"
-                      onClick={() => setSelectedIndex(idx)}
+                      onClick={() => {
+                        setSelectedIndex(idx);
+                        setMobileTab('stage');
+                      }}
                       className={`w-full text-left rounded-lg border overflow-hidden transition-all ${
                         active
                           ? 'border-[#1E40AF] ring-2 ring-[#1E40AF]/20'
@@ -683,10 +730,14 @@ export default function SlideStudioView({
           </aside>
 
           {/* Center Stage: Live 16:9 Digital Board Preview */}
-          <main className="lg:col-span-7 flex flex-col items-center justify-center p-5 md:p-8 overflow-y-auto min-h-0">
+          <main
+            className={`${
+              mobileTab === 'stage' ? 'flex' : 'hidden'
+            } lg:flex lg:col-span-7 flex-col items-center justify-start lg:justify-center p-3 sm:p-5 md:p-8 lg:overflow-y-auto lg:min-h-0`}
+          >
             <div className="w-full max-w-[920px]">
-              <div className="rounded-xl overflow-hidden shadow-lg border border-black/10">
-                <SlideCanvas
+              <div className="rounded-xl overflow-hidden shadow-lg border border-black/10 bg-white">
+                <ResponsiveSlideFrame
                   slide={currentSlide}
                   slideNumber={safeIndex + 1}
                   totalSlides={deck.slides.length}
@@ -759,11 +810,54 @@ export default function SlideStudioView({
                   </button>
                 </div>
               </div>
+              {/* Compact Horizontal Slide Strip for Mobile & Tablet */}
+              <div className="mt-4 lg:hidden flex gap-2 overflow-x-auto pb-2 snap-x">
+                {deck.slides.map((s, idx) => {
+                  const active = idx === safeIndex;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setSelectedIndex(idx)}
+                      className={`snap-start shrink-0 w-28 sm:w-32 rounded-lg border overflow-hidden text-left bg-white transition-all ${
+                        active
+                          ? 'border-[#1E40AF] ring-2 ring-[#1E40AF]/25'
+                          : 'border-[#E2E5EB]'
+                      }`}
+                    >
+                      <SlideCanvas
+                        slide={s}
+                        slideNumber={idx + 1}
+                        totalSlides={deck.slides.length}
+                        brandKit={deck.brandKit}
+                        showAnswer={showAnswers}
+                        compact
+                      />
+                      <div className="px-1.5 py-0.5 border-t border-[#ECEFF4] text-[10px] truncate text-[#525B6C]">
+                        <span className="font-mono mr-1">{idx + 1}.</span>
+                        {s.title}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={onOpenExport}
+                className="mt-3 w-full md:hidden inline-flex items-center justify-center px-4 py-2.5 text-xs font-semibold rounded-xl bg-[#1E40AF] text-white hover:bg-[#1E3A8A]"
+              >
+                Download PPTX / PDF (140×78 cm)
+              </button>
             </div>
           </main>
 
           {/* Right Inspector: Content Editor & Slide Rewrite */}
-          <aside className="lg:col-span-3 border-l border-[#E2E5EB] bg-white flex flex-col min-h-0">
+          <aside
+            className={`${
+              mobileTab === 'edit' ? 'flex' : 'hidden'
+            } lg:flex lg:col-span-3 lg:border-l border-[#E2E5EB] bg-white flex-col lg:min-h-0`}
+          >
             <div className="p-4 border-b border-[#ECEFF4]">
               <h2 className="font-display text-sm font-semibold text-[#111827]">
                 Edit slide {safeIndex + 1}
@@ -1757,10 +1851,10 @@ export default function SlideStudioView({
 
       {/* Fullscreen Digital Board Presentation Mode */}
       {isPresenting && (
-        <div className="fixed inset-0 z-50 bg-[#0A0D12] flex flex-col items-center justify-center p-4 md:p-8">
-          <div className="w-full max-w-[1280px] flex-1 flex items-center justify-center">
+        <div className="fixed inset-0 z-50 bg-[#0A0D12] flex flex-col items-center justify-center p-3 sm:p-6 md:p-8 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <div className="w-full max-w-[1280px] flex-1 flex items-center justify-center min-h-0">
             <div className="w-full rounded-lg overflow-hidden shadow-2xl">
-              <SlideCanvas
+              <ResponsiveSlideFrame
                 slide={currentSlide}
                 slideNumber={safeIndex + 1}
                 totalSlides={deck.slides.length}
@@ -1770,37 +1864,37 @@ export default function SlideStudioView({
             </div>
           </div>
 
-          <div className="mt-4 flex items-center gap-3 text-white/90 text-xs">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-white/90 text-xs">
             <button
               type="button"
               onClick={() => setSelectedIndex((i) => Math.max(0, i - 1))}
               disabled={safeIndex === 0}
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35"
+              className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35"
             >
               Prev
             </button>
-            <span className="font-mono tabular-nums">
+            <span className="font-mono tabular-nums px-1">
               {safeIndex + 1} / {deck.slides.length}
             </span>
             <button
               type="button"
               onClick={() => setSelectedIndex((i) => Math.min(deck.slides.length - 1, i + 1))}
               disabled={safeIndex === deck.slides.length - 1}
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35"
+              className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35"
             >
               Next
             </button>
             <button
               type="button"
               onClick={() => setShowAnswers((v) => !v)}
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20"
+              className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20"
             >
-              {showAnswers ? 'Hide answer (A)' : 'Reveal answer (A)'}
+              {showAnswers ? 'Hide answer' : 'Reveal answer'}
             </button>
             <button
               type="button"
               onClick={() => setIsPresenting(false)}
-              className="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 inline-flex items-center gap-1"
+              className="px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 inline-flex items-center gap-1"
             >
               <X className="h-3.5 w-3.5" />
               Exit

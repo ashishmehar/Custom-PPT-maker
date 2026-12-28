@@ -8,7 +8,7 @@ import {
   getContrastRatio,
   pickReadableText,
 } from '../utils/colorExtractor';
-import SlideCanvas from './SlideCanvas';
+import ResponsiveSlideFrame from './ResponsiveSlideFrame';
 
 interface BrandKitViewProps {
   brandKit: BrandKit;
@@ -139,13 +139,13 @@ export default function BrandKitView({
   };
 
   return (
-    <div className="max-w-[1280px] mx-auto px-6 py-8 md:py-10">
-      <div className="mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E2E5EB] pb-6">
+    <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-6 md:py-10">
+      <div className="mb-6 md:mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E2E5EB] pb-6">
         <div>
           <p className="text-xs font-medium text-[#1E40AF] mb-1.5">
             Institute Identity · Logo Color Extraction
           </p>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-[#111827]">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111827]">
             Brand kit &amp; slide themes
           </h1>
           <p className="text-sm text-[#525B6C] mt-1.5">
@@ -157,7 +157,7 @@ export default function BrandKitView({
         <button
           type="button"
           onClick={handleSave}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1F2937] transition-colors whitespace-nowrap shrink-0"
+          className="self-start md:self-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1F2937] transition-colors whitespace-nowrap shrink-0"
         >
           {justSaved ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
           {justSaved ? 'Brand kit saved' : 'Save as preset'}
@@ -377,8 +377,8 @@ export default function BrandKitView({
 
         {/* Right Preview & Presets */}
         <div className="lg:col-span-7 space-y-6">
-          <section className="bg-white border border-[#E2E5EB] rounded-xl p-6">
-            <div className="flex items-baseline justify-between mb-3">
+          <section className="bg-white border border-[#E2E5EB] rounded-xl p-4 sm:p-6">
+            <div className="flex flex-wrap items-baseline justify-between gap-1.5 mb-3">
               <h2 className="font-display text-base font-semibold text-[#111827]">
                 Live slide preview
               </h2>
@@ -387,7 +387,7 @@ export default function BrandKitView({
               </span>
             </div>
             <div className="rounded-lg overflow-hidden border border-black/10 shadow-sm">
-              <SlideCanvas
+              <ResponsiveSlideFrame
                 slide={PREVIEW_SLIDE}
                 slideNumber={2}
                 totalSlides={10}
@@ -397,7 +397,7 @@ export default function BrandKitView({
             </div>
           </section>
 
-          <section className="bg-white border border-[#E2E5EB] rounded-xl p-6">
+          <section className="bg-white border border-[#E2E5EB] rounded-xl p-4 sm:p-6">
             <h2 className="font-display text-base font-semibold text-[#111827] mb-3">
               Pre-designed classroom themes
             </h2>
@@ -409,7 +409,7 @@ export default function BrandKitView({
                   return (
                     <div
                       key={theme.id}
-                      className={`sm:col-span-2 md:col-span-3 rounded-lg border p-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 transition-all ${
+                      className={`sm:col-span-2 md:col-span-3 rounded-lg border p-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 transition-all ${
                         active
                           ? 'border-[#1E40AF] ring-2 ring-[#1E40AF]/20 bg-[#F8FAFF]'
                           : 'border-[#E2E5EB] hover:border-[#CBD5E1] bg-white'
@@ -418,9 +418,9 @@ export default function BrandKitView({
                       <button
                         type="button"
                         onClick={() => onChangeBrandKit({ ...brandKit, palette: theme })}
-                        className="flex items-center gap-4 min-w-0 flex-1 text-left"
+                        className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1 text-left"
                       >
-                        <div className="h-14 w-36 shrink-0 rounded-md overflow-hidden border border-black/10 grid grid-cols-2">
+                        <div className="h-12 sm:h-14 w-24 sm:w-36 shrink-0 rounded-md overflow-hidden border border-black/10 grid grid-cols-2">
                           <div
                             className="p-2.5 flex flex-col justify-between"
                             style={{ backgroundColor: theme.bookendBg }}

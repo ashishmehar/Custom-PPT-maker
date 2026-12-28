@@ -371,7 +371,7 @@ export default function SlideCanvas({
 
   return (
     <div
-      className={`relative aspect-[16/9] w-full overflow-hidden select-none flex flex-col justify-between ${scaleClass}`}
+      className={`slide-canvas-root relative aspect-[16/9] w-full overflow-hidden select-none flex flex-col justify-between ${scaleClass}`}
       style={{
         backgroundColor: theme.bg,
         color: theme.text,

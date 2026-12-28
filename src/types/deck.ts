@@ -195,7 +195,17 @@ export interface GeneratedDeck {
   updatedAt: string;
 }
 
-export type AppView = 'builder' | 'studio' | 'brand' | 'code';
+export type AppView =
+  | 'home'
+  | 'builder'
+  | 'studio'
+  | 'brand'
+  | 'code'
+  | 'about'
+  | 'privacy'
+  | 'terms'
+  | 'disclaimer'
+  | 'contact';
 
 export type GenerationStepStatus = 'pending' | 'active' | 'done' | 'error';
 
