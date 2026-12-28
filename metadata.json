@@ -1,0 +1,6 @@
+{
+  "name": "BoardDeck",
+  "description": "Transform handwritten notes and MCQ question images into branded digital-board PowerPoint and PDF slide decks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

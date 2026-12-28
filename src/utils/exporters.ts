@@ -1,0 +1,3739 @@
+import { jsPDF } from 'jspdf';
+import PptxGenJS from 'pptxgenjs';
+import { GeneratedDeck, Slide } from '../types/deck';
+import { getResolvedMcq, joinInlineBilingualOption, normalizeFontScale } from './mcqHelpers';
+import { ResolvedSlideTheme, resolveSlideTheme } from './themeTokens';
+
+function cleanHex(hex: string): string {
+  return hex.replace('#', '').toUpperCase().slice(0, 6);
+}
+
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
+
+function hasDevanagari(text: string): boolean {
+  return DEVANAGARI_RE.test(text);
+}
+
+function deckHasDevanagari(deck: GeneratedDeck): boolean {
+  if (hasDevanagari(deck.title) || hasDevanagari(deck.subtitle || '') || hasDevanagari(deck.subject)) {
+    return true;
+  }
+  return deck.slides.some((s) => {
+    const parts: Array<string | undefined> = [
+      s.title,
+      s.subtitle,
+      s.kicker,
+      s.questionText,
+      s.explanation,
+      s.callout,
+      s.formulaCaption,
+      s.quoteText,
+      s.quoteAttribution,
+      s.rightHeading,
+      s.rightBody,
+      s.tableNote,
+      s.leftPanel?.title,
+      s.leftPanel?.body,
+      ...(s.bullets || []),
+      ...(s.options || []).map((o) => o.text),
+      ...(s.steps || []).flatMap((st) => [st.stepTitle, st.content]),
+      ...(s.cards || []).flatMap((c) => [c.title, c.body]),
+      ...(s.tableHeaders || []),
+      ...(s.tableRows || []).flat(),
+    ];
+    return parts.some((p) => (p ? hasDevanagari(p) : false));
+  });
+}
+
+export function latexToReadable(latex = ''): string {
+  return latex
+    .replace(/\\qquad/g, '     ')
+    .replace(/\\quad/g, '   ')
+    .replace(/\\text\{([^}]*)\}/g, '$1')
+    .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, '($1) / ($2)')
+    .replace(/\\sqrt\{([^}]*)\}/g, '√($1)')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\times/g, '×')
+    .replace(/\\div/g, '÷')
+    .replace(/\\pm/g, '±')
+    .replace(/\\neq/g, '≠')
+    .replace(/\\leq/g, '≤')
+    .replace(/\\geq/g, '≥')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\infty/g, '∞')
+    .replace(/\\rightarrow/g, '→')
+    .replace(/\\Rightarrow/g, '⇒')
+    .replace(/\\alpha/g, 'α')
+    .replace(/\\beta/g, 'β')
+    .replace(/\\gamma/g, 'γ')
+    .replace(/\\delta/g, 'δ')
+    .replace(/\\Delta/g, 'Δ')
+    .replace(/\\theta/g, 'θ')
+    .replace(/\\lambda/g, 'λ')
+    .replace(/\\mu/g, 'μ')
+    .replace(/\\pi/g, 'π')
+    .replace(/\\sigma/g, 'σ')
+    .replace(/\\omega/g, 'ω')
+    .replace(/\\Omega/g, 'Ω')
+    .replace(/\^2/g, '²')
+    .replace(/\^3/g, '³')
+    .replace(/_([a-zA-Z0-9])/g, '$1')
+    .replace(/\\/g, '')
+    .replace(/[{}]/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function slugify(title: string): string {
+  const cleaned = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || 'boarddeck-slides';
+}
+
+let activePptxFontScale = 1.1;
+let activeCanvasFontScale = 1.1;
+
+function pptxFontSizeForLength(
+  len: number,
+  base: number,
+  min: number,
+  thresholds: Array<[number, number]>,
+): number {
+  let size = base;
+  for (const [maxLen, target] of thresholds) {
+    if (len > maxLen) size = target;
+  }
+  const scaled = Math.max(min, size) * activePptxFontScale;
+  return Math.round(scaled * 2) / 2;
+}
+
+// ---------- Editable 16:9 PowerPoint Export (13.333 × 7.5 in) ----------
+
+function isAnswerKeyBullet(text: string): boolean {
+  return /\bQ\s*\d+\s*:\s*[A-D]\b/i.test(text);
+}
+
+/**
+ * Strips answer-key recap slides or answer lines when exporting a question-only
+ * deck (showAnswers = false) so students never receive leaked MCQ answers.
+ */
+function prepareSlidesForExport(slides: Slide[], showAnswers: boolean): Slide[] {
+  if (showAnswers) return slides;
+  return slides
+    .map((slide) => {
+      if (slide.layout !== 'summary') return slide;
+      const hasAnswerKeyTitle = /answer\s*key|उत्तर\s*कुंजी/i.test(
+        `${slide.title || ''} ${slide.kicker || ''}`,
+      );
+      const rawBullets = slide.bullets || [];
+      const filteredBullets = rawBullets.filter((b) => !isAnswerKeyBullet(b));
+      if (hasAnswerKeyTitle && filteredBullets.length <= 1) {
+        return null;
+      }
+      if (filteredBullets.length !== rawBullets.length) {
+        return {
+          ...slide,
+          title: hasAnswerKeyTitle ? 'Session Summary' : slide.title,
+          bullets: filteredBullets,
+        };
+      }
+      return slide;
+    })
+    .filter((s): s is Slide => s !== null);
+}
+
+export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Promise<void> {
+  const pptx = new PptxGenJS();
+  pptx.layout = 'LAYOUT_WIDE'; // 13.333 x 7.5 in
+  pptx.author = deck.brandKit.instructorName || deck.brandKit.instituteName;
+  pptx.company = deck.brandKit.instituteName;
+  pptx.title = deck.title;
+  pptx.subject = deck.subject;
+
+  const { palette, instituteName, classLabel, footerText, logoDataUrl, instructorName } =
+    deck.brandKit;
+
+  const usesDevanagari = deckHasDevanagari(deck);
+  const displayFont = 'Poppins';
+  const bodyFont = 'Poppins';
+  const mathFont = usesDevanagari ? 'Poppins' : 'Cambria Math';
+  activePptxFontScale = normalizeFontScale(deck.brandKit.fontScale);
+
+  const exportSlides = prepareSlidesForExport(deck.slides, showAnswers);
+  const border = cleanHex(palette.surfaceBorder);
+  const total = exportSlides.length;
+  const marginX = 0.73; // ~5.5% of 13.333 in
+  const contentW = 13.333 - marginX * 2; // ~11.87 in
+
+  const addStdHeader = (
+    s: PptxGenJS.Slide,
+    theme: ResolvedSlideTheme,
+    kickerText: string,
+    titleText: string,
+    showRule = false,
+  ) => {
+    const primary = cleanHex(theme.slideAccent);
+    const text = cleanHex(theme.text);
+    if (logoDataUrl) {
+      try {
+        s.addImage({
+          data: logoDataUrl,
+          x: 12.05,
+          y: 0.42,
+          w: 0.55,
+          h: 0.55,
+          sizing: { type: 'contain', w: 0.55, h: 0.55 },
+        });
+      } catch {
+        // Ignore invalid logo
+      }
+    }
+    s.addText(kickerText, {
+      x: marginX,
+      y: 0.44,
+      w: contentW - 0.8,
+      h: 0.3,
+      fontFace: bodyFont,
+      fontSize: 11.5,
+      bold: true,
+      color: primary,
+      fit: 'shrink',
+    });
+    s.addText(titleText, {
+      x: marginX,
+      y: 0.74,
+      w: contentW - 0.75,
+      h: 0.68,
+      fontFace: displayFont,
+      fontSize: pptxFontSizeForLength(titleText.length, 28, 18, [
+        [45, 24],
+        [75, 20],
+      ]),
+      bold: true,
+      color: text,
+      wrap: true,
+      fit: 'shrink',
+      valign: 'top',
+    });
+    if (showRule) {
+      s.addShape('rect', {
+        x: marginX,
+        y: 1.44,
+        w: 0.75,
+        h: 0.045,
+        fill: { color: primary },
+        line: { type: 'none' },
+      });
+    }
+  };
+
+  exportSlides.forEach((slide: Slide, idx: number) => {
+    const theme = resolveSlideTheme(palette, slide, idx);
+    const bg = cleanHex(theme.bg);
+    const surface = cleanHex(theme.surface);
+    const surfaceSoft = cleanHex(theme.surfaceSoft);
+    const primary = cleanHex(theme.slideAccent);
+    const accent = cleanHex(theme.secondaryAccent);
+    const brandPrimary = cleanHex(palette.primary);
+    const brandSecondary = cleanHex(palette.accent);
+    const text = cleanHex(theme.text);
+    const muted = cleanHex(theme.textMuted);
+    const calloutBg = cleanHex(theme.calloutBg);
+    const calloutText = cleanHex(theme.calloutText);
+    const calloutBorder = cleanHex(theme.calloutBorder);
+    const calloutBodyColor = theme.calloutIsDark ? calloutText : text;
+    const hideFooterOnBookend =
+      theme.motifStyle === 'tribal-geometric' &&
+      (slide.layout === 'title' || slide.layout === 'closing');
+
+    const s = pptx.addSlide();
+    s.background = { color: bg };
+
+    if (theme.showTopRule) {
+      s.addShape('rect', {
+        x: 0,
+        y: 0,
+        w: 13.333,
+        h: 0.08,
+        fill: { color: primary },
+        line: { type: 'none' },
+      });
+    }
+
+    // Subtle geometric accent lines at bottom-right for Tribal Heritage theme
+    if (theme.motifStyle === 'tribal-geometric' && theme.isBookend) {
+      s.addShape('diamond', {
+        x: 11.75,
+        y: 5.95,
+        w: 0.9,
+        h: 0.9,
+        fill: { type: 'none' },
+        line: { color: '4A3127', width: 1.2 },
+      });
+      s.addShape('diamond', {
+        x: 12.2,
+        y: 6.4,
+        w: 0.7,
+        h: 0.7,
+        fill: { type: 'none' },
+        line: { color: '4A3127', width: 1.0 },
+      });
+    }
+
+    if (slide.layout === 'title') {
+      if (logoDataUrl) {
+        try {
+          s.addImage({
+            data: logoDataUrl,
+            x: marginX + 0.1,
+            y: 0.9,
+            w: 0.9,
+            h: 0.9,
+            sizing: { type: 'contain', w: 0.9, h: 0.9 },
+          });
+        } catch {
+          // Skip invalid logo
+        }
+      }
+      s.addText(slide.kicker || `${instituteName}  ·  ${classLabel}`, {
+        x: logoDataUrl ? marginX + 1.15 : marginX,
+        y: 2.0,
+        w: 10.5,
+        h: 0.4,
+        fontFace: bodyFont,
+        fontSize: 13,
+        bold: true,
+        color: primary,
+        fit: 'shrink',
+      });
+      s.addText(slide.title, {
+        x: marginX,
+        y: 2.48,
+        w: 10.8,
+        h: 1.9,
+        fontFace: displayFont,
+        fontSize: pptxFontSizeForLength(slide.title.length, 42, 26, [
+          [40, 36],
+          [70, 30],
+        ]),
+        bold: true,
+        color: text,
+        valign: 'top',
+        wrap: true,
+        fit: 'shrink',
+      });
+      if (slide.subtitle) {
+        s.addText(slide.subtitle, {
+          x: marginX,
+          y: 4.35,
+          w: 9.6,
+          h: 0.95,
+          fontFace: bodyFont,
+          fontSize: 18,
+          color: muted,
+          wrap: true,
+          fit: 'shrink',
+        });
+      }
+      s.addShape('rect', {
+        x: marginX,
+        y: 5.5,
+        w: 1.0,
+        h: 0.055,
+        fill: { color: primary },
+        line: { type: 'none' },
+      });
+      s.addText(`${deck.subject}   ·   ${instructorName || instituteName}`, {
+        x: marginX,
+        y: 5.75,
+        w: 9.5,
+        h: 0.4,
+        fontFace: bodyFont,
+        fontSize: 12,
+        color: muted,
+        fit: 'shrink',
+      });
+    } else if (slide.layout === 'section') {
+      if (theme.isBookend) {
+        s.addShape('rect', {
+          x: 6.2,
+          y: 2.1,
+          w: 0.93,
+          h: 0.055,
+          fill: { color: primary },
+          line: { type: 'none' },
+        });
+      }
+      s.addText(slide.kicker || 'Section', {
+        x: 1.0,
+        y: 2.4,
+        w: 11.33,
+        h: 0.4,
+        fontFace: bodyFont,
+        fontSize: 13,
+        bold: true,
+        color: primary,
+        align: 'center',
+      });
+      s.addText(slide.title, {
+        x: 1.0,
+        y: 2.95,
+        w: 11.33,
+        h: 1.4,
+        fontFace: displayFont,
+        fontSize: pptxFontSizeForLength(slide.title.length, 40, 26, [
+          [40, 34],
+          [70, 28],
+        ]),
+        bold: true,
+        color: text,
+        align: 'center',
+        wrap: true,
+        fit: 'shrink',
+      });
+      if (slide.subtitle) {
+        s.addText(slide.subtitle, {
+          x: 1.6,
+          y: 4.45,
+          w: 10.1,
+          h: 0.85,
+          fontFace: bodyFont,
+          fontSize: 17,
+          color: muted,
+          align: 'center',
+          wrap: true,
+          fit: 'shrink',
+        });
+      }
+    } else if (slide.layout === 'closing') {
+      s.addShape('rect', {
+        x: 6.2,
+        y: 2.65,
+        w: 0.93,
+        h: 0.055,
+        fill: { color: primary },
+        line: { type: 'none' },
+      });
+      s.addText(slide.title, {
+        x: 1.0,
+        y: 3.0,
+        w: 11.33,
+        h: 1.2,
+        fontFace: displayFont,
+        fontSize: 44,
+        bold: true,
+        color: text,
+        align: 'center',
+        wrap: true,
+        fit: 'shrink',
+      });
+      if (slide.subtitle) {
+        s.addText(slide.subtitle, {
+          x: 1.6,
+          y: 4.3,
+          w: 10.1,
+          h: 0.8,
+          fontFace: bodyFont,
+          fontSize: 17,
+          color: muted,
+          align: 'center',
+          wrap: true,
+          fit: 'shrink',
+        });
+      }
+    } else if (slide.layout === 'two-column') {
+      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      const isDarkLeft = !slide.leftPanel?.variant || slide.leftPanel.variant === 'dark';
+      const leftFill = isDarkLeft ? calloutBg : slide.leftPanel?.variant === 'soft' ? surfaceSoft : surface;
+      const leftText = isDarkLeft ? calloutText : text;
+
+      s.addShape('roundRect', {
+        x: marginX,
+        y: 1.85,
+        w: 4.95,
+        h: 4.4,
+        rectRadius: 0.14,
+        fill: { color: leftFill },
+        line: isDarkLeft ? { type: 'none' } : { color: border, width: 0.75 },
+      });
+      if (slide.leftPanel?.eyebrow) {
+        s.addText(slide.leftPanel.eyebrow, {
+          x: marginX + 0.38,
+          y: 2.3,
+          w: 4.2,
+          h: 0.35,
+          fontFace: bodyFont,
+          fontSize: 11.5,
+          bold: true,
+          color: primary,
+        });
+      }
+      s.addText(slide.leftPanel?.title || '[Key Point Title]', {
+        x: marginX + 0.38,
+        y: 2.75,
+        w: 4.2,
+        h: 1.1,
+        fontFace: displayFont,
+        fontSize: 23,
+        bold: true,
+        color: leftText,
+        wrap: true,
+        fit: 'shrink',
+      });
+      if (slide.leftPanel?.body) {
+        s.addText(slide.leftPanel.body, {
+          x: marginX + 0.38,
+          y: 3.95,
+          w: 4.2,
+          h: 1.9,
+          fontFace: bodyFont,
+          fontSize: 14.5,
+          color: isDarkLeft ? cleanHex(palette.bookendMuted || theme.calloutText) : muted,
+          wrap: true,
+          fit: 'shrink',
+        });
+      }
+
+      const rightX = marginX + 5.45;
+      const rightW = contentW - 5.45;
+      let curY = 2.05;
+      if (slide.rightHeading) {
+        s.addText(slide.rightHeading, {
+          x: rightX,
+          y: curY,
+          w: rightW,
+          h: 0.48,
+          fontFace: displayFont,
+          fontSize: 20,
+          bold: true,
+          color: primary,
+          fit: 'shrink',
+        });
+        curY += 0.56;
+      }
+      if (slide.rightBody) {
+        s.addText(slide.rightBody, {
+          x: rightX,
+          y: curY,
+          w: rightW,
+          h: 1.2,
+          fontFace: bodyFont,
+          fontSize: 15,
+          color: text,
+          wrap: true,
+          fit: 'shrink',
+        });
+        curY += 1.3;
+      }
+      if (slide.bullets && slide.bullets.length > 0) {
+        s.addText(
+          slide.bullets.slice(0, 5).map((b) => ({
+            text: `${latexToReadable(b)}\n`,
+            options: { bullet: true, color: text, fontSize: 15, breakLine: true },
+          })),
+          {
+            x: rightX,
+            y: curY,
+            w: rightW,
+            h: 6.3 - curY,
+            fontFace: bodyFont,
+            lineSpacingMultiple: 1.35,
+            wrap: true,
+            fit: 'shrink',
+          },
+        );
+      }
+    } else if (slide.layout === 'card-grid-3') {
+      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      const gap = 0.3;
+      const cardW = (contentW - gap * 2) / 3;
+      (slide.cards || []).slice(0, 3).forEach((card, i) => {
+        const cx = marginX + i * (cardW + gap);
+        const cardAccent = card.accent === 'secondary' ? brandSecondary : brandPrimary;
+        s.addShape('roundRect', {
+          x: cx,
+          y: 2.15,
+          w: cardW,
+          h: 3.45,
+          rectRadius: 0.14,
+          fill: { color: surface },
+          line: { color: border, width: 0.75 },
+        });
+        s.addText(card.marker || `0${i + 1}`, {
+          x: cx + 0.3,
+          y: 2.5,
+          w: cardW - 0.6,
+          h: 0.35,
+          fontFace: bodyFont,
+          fontSize: 12,
+          bold: true,
+          color: cardAccent,
+        });
+        s.addText(card.title, {
+          x: cx + 0.3,
+          y: 2.95,
+          w: cardW - 0.6,
+          h: 0.75,
+          fontFace: displayFont,
+          fontSize: 20,
+          bold: true,
+          color: text,
+          wrap: true,
+          fit: 'shrink',
+        });
+        s.addText(card.body, {
+          x: cx + 0.3,
+          y: 3.78,
+          w: cardW - 0.6,
+          h: 1.5,
+          fontFace: bodyFont,
+          fontSize: 14.5,
+          color: muted,
+          wrap: true,
+          fit: 'shrink',
+        });
+      });
+    } else if (slide.layout === 'card-grid-4') {
+      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      const gapX = 0.32;
+      const gapY = 0.3;
+      const cardW = (contentW - gapX) / 2;
+      const cardH = 1.95;
+      (slide.cards || []).slice(0, 4).forEach((card, i) => {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const cx = marginX + col * (cardW + gapX);
+        const cy = 2.0 + row * (cardH + gapY);
+        const cardAccent = card.accent === 'secondary' ? brandSecondary : brandPrimary;
+        s.addShape('roundRect', {
+          x: cx,
+          y: cy,
+          w: cardW,
+          h: cardH,
+          rectRadius: 0.14,
+          fill: { color: surface },
+          line: { color: border, width: 0.75 },
+        });
+        s.addShape('ellipse', {
+          x: cx + 0.28,
+          y: cy + 0.42,
+          w: 0.68,
+          h: 0.68,
+          fill: { color: cardAccent },
+          line: { type: 'none' },
+        });
+        s.addText(card.marker || `0${i + 1}`, {
+          x: cx + 0.28,
+          y: cy + 0.42,
+          w: 0.68,
+          h: 0.68,
+          fontFace: bodyFont,
+          fontSize: 12,
+          bold: true,
+          color: 'F8F5EF',
+          align: 'center',
+          valign: 'middle',
+        });
+        s.addText(card.title, {
+          x: cx + 1.15,
+          y: cy + 0.38,
+          w: cardW - 1.45,
+          h: 0.48,
+          fontFace: displayFont,
+          fontSize: 18,
+          bold: true,
+          color: text,
+          wrap: true,
+          fit: 'shrink',
+        });
+        s.addText(card.body, {
+          x: cx + 1.15,
+          y: cy + 0.9,
+          w: cardW - 1.45,
+          h: 0.85,
+          fontFace: bodyFont,
+          fontSize: 13.5,
+          color: muted,
+          wrap: true,
+          fit: 'shrink',
+        });
+      });
+    } else if (slide.layout === 'table') {
+      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      const hdrFill = slide.tableHeaderTone === 'primary' ? brandPrimary : brandSecondary;
+      const headers = slide.tableHeaders || ['[Column 01]', '[Column 02]', '[Column 03]'];
+      const rows = slide.tableRows || [];
+
+      const headerBorder: [
+        PptxGenJS.BorderProps,
+        PptxGenJS.BorderProps,
+        PptxGenJS.BorderProps,
+        PptxGenJS.BorderProps,
+      ] = [
+        { pt: 0, color: hdrFill },
+        { pt: 0, color: hdrFill },
+        { pt: 0.75, color: border },
+        { pt: 0, color: hdrFill },
+      ];
+      const rowBorder: [
+        PptxGenJS.BorderProps,
+        PptxGenJS.BorderProps,
+        PptxGenJS.BorderProps,
+        PptxGenJS.BorderProps,
+      ] = [
+        { pt: 0, color: border },
+        { pt: 0, color: border },
+        { pt: 0.75, color: border },
+        { pt: 0, color: border },
+      ];
+
+      const tableData: PptxGenJS.TableRow[] = [
+        headers.map((h) => ({
+          text: h,
+          options: {
+            bold: true,
+            color: 'F8F5EF',
+            fill: { color: hdrFill },
+            fontFace: bodyFont,
+            fontSize: 14,
+            margin: [10, 14, 10, 14] as [number, number, number, number],
+            valign: 'middle' as const,
+            border: headerBorder,
+          },
+        })),
+        ...rows.slice(0, 7).map((r, rIdx) =>
+          r.map((cell, cIdx) => ({
+            text: cell,
+            options: {
+              bold: cIdx === 0,
+              color: cIdx === 0 ? brandPrimary : text,
+              fill: { color: rIdx % 2 === 0 ? surface : surfaceSoft },
+              fontFace: bodyFont,
+              fontSize: 13.5,
+              margin: [10, 14, 10, 14] as [number, number, number, number],
+              valign: 'middle' as const,
+              border: rowBorder,
+            },
+          })),
+        ),
+      ];
+
+      s.addTable(tableData, {
+        x: marginX,
+        y: 1.95,
+        w: contentW,
+        rowH: 0.62,
+        autoPage: false,
+      });
+
+      if (slide.tableNote) {
+        s.addText(slide.tableNote, {
+          x: marginX,
+          y: 5.95,
+          w: contentW,
+          h: 0.45,
+          fontFace: bodyFont,
+          fontSize: 12,
+          bold: true,
+          color: brandPrimary,
+        });
+      }
+    } else if (slide.layout === 'chart') {
+      addStdHeader(s, theme, slide.kicker || 'Data Visual', slide.title, slide.showAccentRule);
+      const ch = slide.chartData;
+      if (ch && ch.series.length > 0) {
+        const labels = ch.series.map((d) => d.label);
+        const values = ch.series.map((d) => d.value);
+        const pptxType: PptxGenJS.CHART_NAME =
+          ch.type === 'line'
+            ? pptx.ChartType.line
+            : ch.type === 'pie'
+              ? pptx.ChartType.pie
+              : pptx.ChartType.bar;
+        const chartPalette = [brandPrimary, brandSecondary, 'D97706', '4F46E5', '0E7490'];
+        s.addChart(
+          pptxType,
+          [{ name: slide.title, labels, values }],
+          {
+            x: marginX,
+            y: 1.95,
+            w: contentW,
+            h: 4.15,
+            barDir: ch.type === 'horizontal-bar' ? 'bar' : 'col',
+            showLegend: ch.type === 'pie',
+            legendPos: 'r',
+            showValue: true,
+            dataLabelFormatCode: ch.unit ? `0"${ch.unit}"` : '0',
+            chartColors: ch.type === 'pie' ? chartPalette : [brandPrimary],
+            valAxisLabelColor: muted,
+            catAxisLabelColor: text,
+            valGridLine: { color: border, size: 0.5 },
+            catGridLine: { style: 'none' },
+          },
+        );
+        if (ch.sourceNote) {
+          s.addText(ch.sourceNote, {
+            x: marginX,
+            y: 6.2,
+            w: contentW,
+            h: 0.35,
+            fontFace: bodyFont,
+            fontSize: 11,
+            color: muted,
+          });
+        }
+      }
+    } else if (slide.layout === 'image-text') {
+      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      const imgW = 5.6;
+      const imgH = 4.05;
+      if (slide.imageDataUrl) {
+        try {
+          s.addImage({
+            data: slide.imageDataUrl,
+            x: marginX,
+            y: 1.85,
+            w: imgW,
+            h: imgH,
+            sizing: { type: 'cover', w: imgW, h: imgH },
+          });
+        } catch {
+          // Fallback to placeholder shape
+        }
+      } else {
+        s.addShape('roundRect', {
+          x: marginX,
+          y: 1.85,
+          w: imgW,
+          h: imgH,
+          rectRadius: 0.14,
+          fill: { color: surfaceSoft },
+          line: { color: border, width: 0.75 },
+        });
+        s.addText(slide.imageLabel || '[Image]', {
+          x: marginX,
+          y: 3.55,
+          w: imgW,
+          h: 0.6,
+          fontFace: bodyFont,
+          fontSize: 14,
+          color: muted,
+          align: 'center',
+        });
+      }
+      if (slide.imageCaption) {
+        s.addText(slide.imageCaption, {
+          x: marginX,
+          y: 6.02,
+          w: imgW,
+          h: 0.35,
+          fontFace: bodyFont,
+          fontSize: 10.5,
+          color: muted,
+        });
+      }
+
+      const tx = marginX + imgW + 0.55;
+      const tw = contentW - imgW - 0.55;
+      let curY = 2.15;
+      if (slide.rightHeading) {
+        s.addText(slide.rightHeading, {
+          x: tx,
+          y: curY,
+          w: tw,
+          h: 0.55,
+          fontFace: displayFont,
+          fontSize: 22,
+          bold: true,
+          color: text,
+        });
+        curY += 0.65;
+      }
+      if (slide.rightBody) {
+        s.addText(slide.rightBody, {
+          x: tx,
+          y: curY,
+          w: tw,
+          h: 1.5,
+          fontFace: bodyFont,
+          fontSize: 15,
+          color: muted,
+          wrap: true,
+          fit: 'shrink',
+        });
+        curY += 1.6;
+      }
+      if (slide.bullets && slide.bullets.length > 0) {
+        s.addText(
+          slide.bullets.slice(0, 4).map((b) => ({
+            text: `${b}\n`,
+            options: { bullet: true, color: text, fontSize: 14.5, breakLine: true },
+          })),
+          {
+            x: tx,
+            y: curY,
+            w: tw,
+            h: 6.2 - curY,
+            fontFace: bodyFont,
+            lineSpacingMultiple: 1.35,
+          },
+        );
+      }
+    } else if (slide.layout === 'quote') {
+      s.addText('“', {
+        x: 1.2,
+        y: 1.35,
+        w: 10.93,
+        h: 0.9,
+        fontFace: 'Georgia',
+        fontSize: 72,
+        bold: true,
+        color: brandPrimary,
+        align: 'center',
+      });
+      s.addText(slide.quoteText || slide.title, {
+        x: 1.4,
+        y: 2.35,
+        w: 10.53,
+        h: 2.2,
+        fontFace: displayFont,
+        fontSize: 28,
+        bold: true,
+        color: text,
+        align: 'center',
+        valign: 'middle',
+        wrap: true,
+        fit: 'shrink',
+      });
+      s.addShape('rect', {
+        x: 6.2,
+        y: 4.78,
+        w: 0.93,
+        h: 0.05,
+        fill: { color: brandPrimary },
+        line: { type: 'none' },
+      });
+      if (slide.quoteAttribution) {
+        s.addText(slide.quoteAttribution, {
+          x: 1.4,
+          y: 5.05,
+          w: 10.53,
+          h: 0.45,
+          fontFace: bodyFont,
+          fontSize: 14,
+          color: muted,
+          align: 'center',
+        });
+      }
+    } else if (slide.layout === 'comparison') {
+      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      const gap = 0.45;
+      const colW = (contentW - gap) / 2;
+      [
+        { side: slide.comparisonLeft, color: brandPrimary },
+        { side: slide.comparisonRight, color: brandSecondary },
+      ].forEach(({ side, color }, sIdx) => {
+        const cx = marginX + sIdx * (colW + gap);
+        s.addShape('roundRect', {
+          x: cx,
+          y: 2.0,
+          w: colW,
+          h: 4.15,
+          rectRadius: 0.14,
+          fill: { color: surface },
+          line: { color: border, width: 0.75 },
+        });
+        s.addShape('rect', {
+          x: cx,
+          y: 2.0,
+          w: colW,
+          h: 0.09,
+          fill: { color },
+          line: { type: 'none' },
+        });
+        s.addText(side?.title || `[Category ${sIdx === 0 ? 'A' : 'B'}]`, {
+          x: cx + 0.35,
+          y: 2.32,
+          w: colW - 0.7,
+          h: 0.5,
+          fontFace: displayFont,
+          fontSize: 20,
+          bold: true,
+          color,
+        });
+        s.addText(
+          (side?.items || []).slice(0, 5).map((item) => ({
+            text: `${item}\n`,
+            options: { bullet: true, color: text, fontSize: 15, breakLine: true },
+          })),
+          {
+            x: cx + 0.35,
+            y: 2.95,
+            w: colW - 0.7,
+            h: 2.9,
+            fontFace: bodyFont,
+            lineSpacingMultiple: 1.4,
+            wrap: true,
+            fit: 'shrink',
+          },
+        );
+      });
+    } else if (slide.layout === 'visual') {
+      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      if (slide.imageDataUrl) {
+        try {
+          s.addImage({
+            data: slide.imageDataUrl,
+            x: marginX,
+            y: 1.85,
+            w: contentW,
+            h: 4.3,
+            sizing: { type: 'contain', w: contentW, h: 4.3 },
+          });
+        } catch {
+          // Ignore invalid image
+        }
+      } else {
+        s.addShape('roundRect', {
+          x: marginX,
+          y: 1.85,
+          w: contentW,
+          h: 4.3,
+          rectRadius: 0.14,
+          fill: { color: surfaceSoft },
+          line: { color: border, width: 0.75 },
+        });
+        s.addText(slide.imageLabel || '[Image / Diagram / Map]', {
+          x: marginX,
+          y: 3.7,
+          w: contentW,
+          h: 0.6,
+          fontFace: bodyFont,
+          fontSize: 16,
+          color: muted,
+          align: 'center',
+        });
+      }
+      if (slide.imageCaption) {
+        s.addText(slide.imageCaption, {
+          x: marginX,
+          y: 6.26,
+          w: contentW,
+          h: 0.35,
+          fontFace: bodyFont,
+          fontSize: 11.5,
+          color: muted,
+          align: 'center',
+        });
+      }
+    } else if (slide.layout === 'mcq') {
+      const kickerText = [`Q${slide.questionNumber ?? idx}`, slide.examTag, slide.difficulty]
+        .filter(Boolean)
+        .join('  ·  ');
+      addStdHeader(s, theme, kickerText, slide.title, false);
+
+      const resolvedMcq = getResolvedMcq(slide);
+      const stem = latexToReadable(resolvedMcq.questionText);
+      const hasAnswerStrip = showAnswers && Boolean(slide.correctAnswer || slide.explanation);
+      const stemBoxH = hasAnswerStrip ? 1.8 : 2.02;
+      const optStartY = 1.54 + stemBoxH + 0.18;
+      const optH = hasAnswerStrip ? 1.0 : 1.16;
+      const optGapY = 0.18;
+
+      s.addShape('roundRect', {
+        x: marginX,
+        y: 1.54,
+        w: contentW,
+        h: stemBoxH,
+        rectRadius: 0.12,
+        fill: { color: surface },
+        line: { color: border, width: 0.75 },
+      });
+      s.addText(stem, {
+        x: marginX + 0.28,
+        y: 1.66,
+        w: contentW - 0.56,
+        h: stemBoxH - 0.24,
+        fontFace: bodyFont,
+        fontSize: pptxFontSizeForLength(stem.length, 18, 11.5, [
+          [95, 16],
+          [160, 14],
+          [240, 12.5],
+          [320, 11.5],
+        ]),
+        color: text,
+        valign: 'middle',
+        wrap: true,
+        fit: 'shrink',
+      });
+
+      const optW = (contentW - 0.32) / 2;
+      const coords = [
+        { x: marginX, y: optStartY },
+        { x: marginX + optW + 0.32, y: optStartY },
+        { x: marginX, y: optStartY + optH + optGapY },
+        { x: marginX + optW + 0.32, y: optStartY + optH + optGapY },
+      ];
+      resolvedMcq.options.forEach((opt, oIdx) => {
+        const pos = coords[oIdx];
+        const isCorrect = showAnswers && slide.correctAnswer === opt.label;
+        const optText = latexToReadable(opt.text);
+        const optFontSize = pptxFontSizeForLength(optText.length, 15, 10.5, [
+          [35, 13.5],
+          [65, 12],
+          [105, 10.5],
+        ]);
+        s.addShape('roundRect', {
+          x: pos.x,
+          y: pos.y,
+          w: optW,
+          h: optH,
+          rectRadius: 0.12,
+          fill: { color: surface },
+          line: { color: isCorrect ? primary : border, width: isCorrect ? 2 : 0.75 },
+        });
+        s.addText(
+          [
+            {
+              text: `${opt.label}.  `,
+              options: {
+                bold: true,
+                color: isCorrect ? primary : accent,
+                fontSize: optFontSize + 0.5,
+              },
+            },
+            {
+              text: optText,
+              options: { bold: isCorrect, color: text, fontSize: optFontSize },
+            },
+          ],
+          {
+            x: pos.x + 0.24,
+            y: pos.y + 0.1,
+            w: optW - 0.48,
+            h: optH - 0.2,
+            fontFace: bodyFont,
+            valign: 'middle',
+            wrap: true,
+            fit: 'shrink',
+          },
+        );
+      });
+
+      if (hasAnswerStrip) {
+        const note = slide.correctAnswer
+          ? `Answer: ${slide.correctAnswer}   —   ${latexToReadable(slide.explanation || '')}`
+          : latexToReadable(slide.explanation || '');
+        s.addShape('roundRect', {
+          x: marginX,
+          y: 5.9,
+          w: contentW,
+          h: 0.84,
+          rectRadius: 0.12,
+          fill: { color: calloutBg },
+          line: { color: calloutBorder, width: 1 },
+        });
+        s.addText(note, {
+          x: marginX + 0.24,
+          y: 5.98,
+          w: contentW - 0.48,
+          h: 0.68,
+          fontFace: bodyFont,
+          fontSize: pptxFontSizeForLength(note.length, 12.5, 9.5, [
+            [120, 11],
+            [220, 9.5],
+          ]),
+          color: calloutBodyColor,
+          valign: 'middle',
+          wrap: true,
+          fit: 'shrink',
+        });
+      }
+    } else if (slide.layout === 'mcq-bilingual') {
+      const kickerText = [`Q${slide.questionNumber ?? idx}`, 'HI | EN', slide.examTag, slide.difficulty]
+        .filter(Boolean)
+        .join('  ·  ');
+      addStdHeader(s, theme, kickerText, slide.title || '', false);
+
+      const colGap = 0.56;
+      const colW = (contentW - colGap) / 2;
+      const leftX = marginX;
+      const rightX = marginX + colW + colGap;
+      const midX = marginX + colW + colGap / 2;
+
+      // Center vertical divider
+      s.addShape('line', {
+        x: midX,
+        y: 1.5,
+        w: 0,
+        h: 3.66,
+        line: { color: border, width: 1 },
+      });
+
+      const renderLangColumn = (
+        x: number,
+        langLabel: string,
+        labelColor: string,
+        stemRaw: string,
+        optsRaw: Array<{ label: 'A' | 'B' | 'C' | 'D'; text: string }>,
+      ) => {
+        s.addText(langLabel, {
+          x,
+          y: 1.44,
+          w: colW,
+          h: 0.24,
+          fontFace: bodyFont,
+          fontSize: 9.5,
+          bold: true,
+          color: labelColor,
+        });
+
+        const stem = latexToReadable(stemRaw);
+        s.addText(stem, {
+          x,
+          y: 1.7,
+          w: colW,
+          h: 1.06,
+          fontFace: bodyFont,
+          fontSize: pptxFontSizeForLength(stem.length, 13.5, 9.5, [
+            [95, 12],
+            [165, 10.5],
+            [240, 9.5],
+          ]),
+          bold: true,
+          color: text,
+          valign: 'top',
+          wrap: true,
+          fit: 'shrink',
+        });
+
+        const optStartY = 2.86;
+        const optH = 0.5;
+        const optGap = 0.09;
+        (['A', 'B', 'C', 'D'] as const).forEach((lbl, oIdx) => {
+          const found = optsRaw.find((o) => o.label === lbl);
+          const isCorrect = showAnswers && slide.correctAnswer === lbl;
+          const y = optStartY + oIdx * (optH + optGap);
+          const optText = latexToReadable(found?.text || '');
+          const optFontSize = pptxFontSizeForLength(optText.length, 11.5, 8.8, [
+            [40, 10.5],
+            [72, 9.5],
+            [110, 8.8],
+          ]);
+          s.addShape('roundRect', {
+            x,
+            y,
+            w: colW,
+            h: optH,
+            rectRadius: 0.08,
+            fill: { color: surface },
+            line: { color: isCorrect ? primary : border, width: isCorrect ? 1.8 : 0.7 },
+          });
+          s.addText(
+            [
+              {
+                text: `${lbl}.  `,
+                options: {
+                  bold: true,
+                  color: isCorrect ? primary : accent,
+                  fontSize: optFontSize + 0.5,
+                },
+              },
+              {
+                text: optText,
+                options: { bold: isCorrect, color: text, fontSize: optFontSize },
+              },
+            ],
+            {
+              x: x + 0.14,
+              y: y + 0.04,
+              w: colW - 0.28,
+              h: optH - 0.08,
+              fontFace: bodyFont,
+              valign: 'middle',
+              wrap: true,
+              fit: 'shrink',
+            },
+          );
+        });
+      };
+
+      const enOpts = slide.options || [];
+      const hiOpts = slide.optionsHi && slide.optionsHi.length > 0 ? slide.optionsHi : enOpts;
+      renderLangColumn(
+        leftX,
+        'हिन्दी',
+        primary,
+        slide.questionTextHi || slide.questionText || slide.subtitle || '',
+        hiOpts,
+      );
+      renderLangColumn(
+        rightX,
+        'English',
+        accent,
+        slide.questionText || slide.subtitle || slide.questionTextHi || '',
+        enOpts.length > 0 ? enOpts : hiOpts,
+      );
+
+      // Bottom Explanation / Live Board Work Space
+      const hasAnswerStrip =
+        showAnswers && Boolean(slide.correctAnswer || slide.explanation || slide.explanationHi);
+      s.addShape('roundRect', {
+        x: marginX,
+        y: 5.32,
+        w: contentW,
+        h: 1.42,
+        rectRadius: 0.1,
+        fill: { color: hasAnswerStrip ? calloutBg : surface },
+        line: {
+          color: hasAnswerStrip ? calloutBorder : border,
+          width: 1,
+          dashType: 'dash',
+        },
+      });
+      if (hasAnswerStrip) {
+        const expJoined = [slide.explanationHi, slide.explanation]
+          .filter(Boolean)
+          .map((t) => latexToReadable(t || ''))
+          .join('   |   ');
+        const ansLine = slide.correctAnswer
+          ? `Answer: ${slide.correctAnswer}${expJoined ? `   —   ${expJoined}` : ''}`
+          : expJoined;
+        s.addText(ansLine, {
+          x: marginX + 0.22,
+          y: 5.4,
+          w: contentW - 0.44,
+          h: 0.56,
+          fontFace: bodyFont,
+          fontSize: pptxFontSizeForLength(ansLine.length, 11, 8.5, [
+            [140, 9.5],
+            [240, 8.5],
+          ]),
+          color: calloutBodyColor,
+          valign: 'top',
+          wrap: true,
+          fit: 'shrink',
+        });
+      } else {
+        s.addText('हल / Explanation Space', {
+          x: marginX + 0.22,
+          y: 5.4,
+          w: 4.2,
+          h: 0.26,
+          fontFace: bodyFont,
+          fontSize: 9.5,
+          bold: true,
+          color: muted,
+        });
+      }
+      // Subtle dotted writing guide lines
+      [6.16, 6.48].forEach((ly) => {
+        s.addShape('line', {
+          x: marginX + 0.22,
+          y: ly,
+          w: contentW - 0.44,
+          h: 0,
+          line: { color: hasAnswerStrip ? calloutBorder : border, width: 0.6, dashType: 'sysDot' },
+        });
+      });
+    } else if (slide.layout === 'mcq-bilingual-stacked') {
+      const resolvedEn = getResolvedMcq(slide);
+      const kickerParts = [
+        `Q${slide.questionNumber ?? idx}.`,
+        slide.examTag ? `[${slide.examTag}]` : '',
+        slide.difficulty || '',
+      ].filter(Boolean);
+      s.addText(kickerParts.join('  '), {
+        x: marginX,
+        y: 0.4,
+        w: contentW - 0.8,
+        h: 0.26,
+        fontFace: bodyFont,
+        fontSize: Math.round(10.5 * activePptxFontScale * 2) / 2,
+        bold: true,
+        color: primary,
+      });
+
+      const hiStem = latexToReadable((slide.questionTextHi || '').trim());
+      const enStem = latexToReadable(resolvedEn.questionText);
+      const showBothStems =
+        Boolean(hiStem) && Boolean(enStem) && hiStem.toLowerCase() !== enStem.toLowerCase();
+
+      let curY = 0.72;
+      const primaryStem = hiStem || enStem;
+      const hiH = showBothStems ? 0.56 : 0.88;
+      s.addText(primaryStem, {
+        x: marginX,
+        y: curY,
+        w: contentW,
+        h: hiH,
+        fontFace: bodyFont,
+        fontSize: pptxFontSizeForLength(primaryStem.length, 16.5, 11, [
+          [80, 14.5],
+          [140, 12.5],
+        ]),
+        bold: true,
+        color: text,
+        valign: 'top',
+        wrap: true,
+        fit: 'shrink',
+      });
+      curY += hiH + 0.04;
+
+      if (showBothStems) {
+        s.addText(enStem, {
+          x: marginX,
+          y: curY,
+          w: contentW,
+          h: 0.52,
+          fontFace: bodyFont,
+          fontSize: pptxFontSizeForLength(enStem.length, 14.5, 10.5, [
+            [90, 13],
+            [150, 11.5],
+          ]),
+          bold: true,
+          color: text,
+          valign: 'top',
+          wrap: true,
+          fit: 'shrink',
+        });
+        curY += 0.58;
+      }
+
+      const labels = ['A', 'B', 'C', 'D'] as const;
+      const optH = 0.42;
+      const optGap = 0.06;
+      labels.forEach((lbl) => {
+        const hiOpt = latexToReadable(slide.optionsHi?.find((o) => o.label === lbl)?.text || '');
+        const enOpt = latexToReadable(resolvedEn.options.find((o) => o.label === lbl)?.text || '');
+        const optText = joinInlineBilingualOption(hiOpt, enOpt);
+        if (!optText) return;
+        const isCorrect = showAnswers && slide.correctAnswer === lbl;
+
+        if (isCorrect) {
+          s.addShape('roundRect', {
+            x: marginX,
+            y: curY,
+            w: contentW,
+            h: optH,
+            rectRadius: 0.06,
+            fill: { color: calloutBg },
+            line: { color: primary, width: 1.5 },
+          });
+        }
+        const optSize = pptxFontSizeForLength(optText.length, 13, 9.5, [
+          [75, 11.5],
+          [125, 10.2],
+        ]);
+        s.addText(
+          [
+            {
+              text: `(${lbl})  `,
+              options: {
+                bold: true,
+                color: isCorrect ? primary : text,
+                fontSize: optSize,
+              },
+            },
+            {
+              text: optText,
+              options: {
+                bold: isCorrect,
+                color: isCorrect && theme.calloutIsDark ? calloutText : text,
+                fontSize: optSize,
+              },
+            },
+          ],
+          {
+            x: marginX + 0.14,
+            y: curY + 0.02,
+            w: contentW - 0.28,
+            h: optH - 0.04,
+            fontFace: bodyFont,
+            valign: 'middle',
+            wrap: true,
+            fit: 'shrink',
+          },
+        );
+        curY += optH + optGap;
+      });
+
+      // Large open solving box matching board layout
+      const boxTop = Math.max(curY + 0.16, 3.82);
+      const boxH = Math.max(1.5, 6.72 - boxTop);
+      const hasAnswerStrip =
+        showAnswers && Boolean(slide.correctAnswer || slide.explanation || slide.explanationHi);
+      s.addShape('rect', {
+        x: marginX,
+        y: boxTop,
+        w: contentW,
+        h: boxH,
+        fill: { type: 'none' },
+        line: {
+          color: hasAnswerStrip ? primary : border,
+          width: 0.9,
+        },
+      });
+      if (hasAnswerStrip) {
+        const expJoined = [slide.explanationHi, slide.explanation]
+          .filter(Boolean)
+          .map((t) => latexToReadable(t || ''))
+          .join('   |   ');
+        const ansLine = slide.correctAnswer
+          ? `Answer: (${slide.correctAnswer})${expJoined ? `  —  ${expJoined}` : ''}`
+          : expJoined;
+        s.addText(ansLine, {
+          x: marginX + 0.2,
+          y: boxTop + 0.12,
+          w: contentW - 0.4,
+          h: 0.54,
+          fontFace: bodyFont,
+          fontSize: pptxFontSizeForLength(ansLine.length, 11, 8.5, [
+            [130, 9.8],
+            [230, 8.8],
+          ]),
+          color: calloutBodyColor,
+          valign: 'top',
+          wrap: true,
+          fit: 'shrink',
+        });
+        s.addShape('line', {
+          x: marginX + 0.2,
+          y: boxTop + 0.72,
+          w: contentW - 0.4,
+          h: 0,
+          line: { color: border, width: 0.6, dashType: 'dash' },
+        });
+      } else {
+        s.addText('हल / Solving Space', {
+          x: marginX + 0.2,
+          y: boxTop + 0.12,
+          w: 3.5,
+          h: 0.26,
+          fontFace: bodyFont,
+          fontSize: 9.5,
+          bold: true,
+          color: muted,
+        });
+      }
+    } else if (slide.layout === 'formula') {
+      addStdHeader(s, theme, slide.kicker || 'Key Formula', slide.title, slide.showAccentRule);
+      const formulaStr = latexToReadable(slide.formula || '');
+      const fBg = theme.calloutIsDark ? calloutBg : surface;
+      const fBorder = theme.calloutIsDark ? calloutBg : primary;
+      const fText = theme.calloutIsDark ? calloutText : primary;
+      const fCap = theme.calloutIsDark
+        ? cleanHex(palette.bookendMuted || theme.calloutText)
+        : muted;
+      s.addShape('roundRect', {
+        x: marginX,
+        y: 1.65,
+        w: contentW,
+        h: 1.65,
+        rectRadius: 0.14,
+        fill: { color: fBg },
+        line: { color: fBorder, width: 1.5 },
+      });
+      s.addText(formulaStr, {
+        x: marginX + 0.3,
+        y: 1.82,
+        w: contentW - 0.6,
+        h: 0.94,
+        fontFace: mathFont,
+        fontSize: pptxFontSizeForLength(formulaStr.length, 24, 15, [
+          [40, 20],
+          [70, 17],
+        ]),
+        bold: true,
+        color: fText,
+        align: 'center',
+        valign: 'middle',
+        wrap: true,
+        fit: 'shrink',
+      });
+      if (slide.formulaCaption) {
+        s.addText(slide.formulaCaption, {
+          x: marginX + 0.3,
+          y: 2.8,
+          w: contentW - 0.6,
+          h: 0.38,
+          fontFace: bodyFont,
+          fontSize: 11.5,
+          color: fCap,
+          align: 'center',
+          fit: 'shrink',
+        });
+      }
+      if (slide.bullets && slide.bullets.length > 0) {
+        s.addText(
+          slide.bullets.slice(0, 6).map((b) => ({
+            text: `${latexToReadable(b)}\n`,
+            options: { bullet: true, color: text, fontSize: 15.5, breakLine: true },
+          })),
+          {
+            x: marginX + 0.12,
+            y: 3.6,
+            w: contentW - 0.24,
+            h: 2.95,
+            fontFace: bodyFont,
+            lineSpacingMultiple: 1.32,
+            wrap: true,
+            fit: 'shrink',
+          },
+        );
+      }
+    } else if (slide.layout === 'worked-example') {
+      addStdHeader(s, theme, slide.kicker || 'Worked Example', slide.title, slide.showAccentRule);
+      let yPos = 1.58;
+      if (slide.subtitle) {
+        s.addText(slide.subtitle, {
+          x: marginX,
+          y: yPos,
+          w: contentW,
+          h: 0.5,
+          fontFace: bodyFont,
+          fontSize: 14,
+          color: muted,
+          wrap: true,
+          fit: 'shrink',
+        });
+        yPos += 0.62;
+      }
+      const steps = (slide.steps || []).slice(0, 4);
+      const availH = (slide.callout ? 5.82 : 6.62) - yPos;
+      const gap = 0.14;
+      const stepH =
+        steps.length > 0
+          ? Math.min(1.16, (availH - gap * (steps.length - 1)) / steps.length)
+          : 1.0;
+
+      steps.forEach((st, stIdx) => {
+        const stepBody = `${latexToReadable(st.content)}${st.formula ? `    |    ${latexToReadable(st.formula)}` : ''}`;
+        s.addShape('roundRect', {
+          x: marginX,
+          y: yPos,
+          w: contentW,
+          h: stepH,
+          rectRadius: 0.12,
+          fill: { color: surface },
+          line: { color: border, width: 0.75 },
+        });
+        s.addText(
+          [
+            {
+              text: `Step ${stIdx + 1} · ${st.stepTitle}\n`,
+              options: { bold: true, color: primary, fontSize: 12.5 },
+            },
+            {
+              text: stepBody,
+              options: { color: text, fontSize: 13.5 },
+            },
+          ],
+          {
+            x: marginX + 0.25,
+            y: yPos + 0.08,
+            w: contentW - 0.5,
+            h: stepH - 0.16,
+            fontFace: bodyFont,
+            valign: 'middle',
+            wrap: true,
+            fit: 'shrink',
+          },
+        );
+        yPos += stepH + gap;
+      });
+      if (slide.callout) {
+        s.addShape('roundRect', {
+          x: marginX,
+          y: 5.96,
+          w: contentW,
+          h: 0.74,
+          rectRadius: 0.12,
+          fill: { color: calloutBg },
+          line: { color: calloutBorder, width: 1 },
+        });
+        s.addText(latexToReadable(slide.callout), {
+          x: marginX + 0.24,
+          y: 6.04,
+          w: contentW - 0.48,
+          h: 0.58,
+          fontFace: bodyFont,
+          fontSize: 12.5,
+          bold: true,
+          color: calloutText,
+          valign: 'middle',
+          wrap: true,
+          fit: 'shrink',
+        });
+      }
+    } else {
+      // Concept / Standard Information / Summary
+      addStdHeader(
+        s,
+        theme,
+        slide.kicker || (slide.layout === 'summary' ? 'Session Recap' : deck.subject),
+        slide.title,
+        slide.showAccentRule,
+      );
+      let yPos = slide.showAccentRule ? 1.65 : 1.54;
+      if (slide.subtitle) {
+        s.addText(slide.subtitle, {
+          x: marginX,
+          y: yPos,
+          w: contentW,
+          h: 0.5,
+          fontFace: bodyFont,
+          fontSize: 14.5,
+          color: muted,
+          wrap: true,
+          fit: 'shrink',
+        });
+        yPos += 0.62;
+      }
+      if (slide.bullets && slide.bullets.length > 0) {
+        const bullets = slide.bullets.slice(0, 8);
+        const totalChars = bullets.reduce((acc, b) => acc + b.length, 0);
+        s.addText(
+          bullets.map((b) => ({
+            text: `${latexToReadable(b)}\n`,
+            options: {
+              bullet: true,
+              color: text,
+              fontSize: pptxFontSizeForLength(totalChars, 17, 12, [
+                [220, 15.5],
+                [380, 13.5],
+              ]),
+              breakLine: true,
+            },
+          })),
+          {
+            x: marginX + 0.1,
+            y: yPos,
+            w: contentW - 0.2,
+            h: (slide.callout ? 5.65 : 6.55) - yPos,
+            fontFace: bodyFont,
+            lineSpacingMultiple: 1.35,
+            valign: 'top',
+            wrap: true,
+            fit: 'shrink',
+          },
+        );
+      }
+      if (slide.callout) {
+        s.addShape('roundRect', {
+          x: marginX,
+          y: 5.88,
+          w: contentW,
+          h: 0.82,
+          rectRadius: 0.12,
+          fill: { color: calloutBg },
+          line: { color: calloutBorder, width: 1 },
+        });
+        s.addText(latexToReadable(slide.callout), {
+          x: marginX + 0.26,
+          y: 5.96,
+          w: contentW - 0.52,
+          h: 0.66,
+          fontFace: bodyFont,
+          fontSize: 13.5,
+          color: calloutText,
+          valign: 'middle',
+          wrap: true,
+          fit: 'shrink',
+        });
+      }
+    }
+
+    if (!hideFooterOnBookend) {
+      s.addText(`${footerText || instituteName}  ·  ${classLabel}`, {
+        x: marginX,
+        y: 6.96,
+        w: 9.8,
+        h: 0.34,
+        fontFace: bodyFont,
+        fontSize: 10,
+        color: muted,
+        fit: 'shrink',
+      });
+      s.addText(`${idx + 1} / ${total}`, {
+        x: 11.2,
+        y: 6.96,
+        w: 1.4,
+        h: 0.34,
+        fontFace: bodyFont,
+        fontSize: 10,
+        color: muted,
+        align: 'right',
+      });
+    }
+
+    if (slide.speakerNotes) {
+      s.addNotes(slide.speakerNotes);
+    }
+  });
+
+  const suffix = showAnswers ? '' : '-questions';
+  await pptx.writeFile({ fileName: `${slugify(deck.title)}${suffix}.pptx` });
+}
+
+// ---------- High-DPI Canvas Renderer (PDF + 4K 3840×2160 PNG) ----------
+
+const PDF_W = 960;
+const PDF_H = 540;
+const DEFAULT_DISPLAY_FONT = `'Poppins', 'Noto Sans Devanagari', sans-serif`;
+const DEFAULT_BODY_FONT = `'Poppins', 'Noto Sans Devanagari', sans-serif`;
+const MONO_FAMILY = `'IBM Plex Mono', 'Poppins', 'Noto Sans Devanagari', monospace`;
+
+function loadImageSafe(dataUrl?: string): Promise<HTMLImageElement | null> {
+  if (!dataUrl) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    const timer = window.setTimeout(() => resolve(null), 4000);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = dataUrl;
+  });
+}
+
+function drawRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function drawImageContain(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  boxW: number,
+  boxH: number,
+): void {
+  if (!img.naturalWidth || !img.naturalHeight) return;
+  const scale = Math.min(boxW / img.naturalWidth, boxH / img.naturalHeight);
+  const w = img.naturalWidth * scale;
+  const h = img.naturalHeight * scale;
+  ctx.drawImage(img, x + (boxW - w) / 2, y + (boxH - h) / 2, w, h);
+}
+
+function drawImageCoverRounded(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  ctx.save();
+  drawRoundRect(ctx, x, y, w, h, r);
+  ctx.clip();
+  const imgRatio = img.naturalWidth / img.naturalHeight;
+  const boxRatio = w / h;
+  let drawW = w;
+  let drawH = h;
+  let dx = x;
+  let dy = y;
+  if (imgRatio > boxRatio) {
+    drawW = h * imgRatio;
+    dx = x - (drawW - w) / 2;
+  } else {
+    drawH = w / imgRatio;
+    dy = y - (drawH - h) / 2;
+  }
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+  ctx.restore();
+}
+
+function drawTribalMotifCanvas(
+  ctx: CanvasRenderingContext2D,
+  color: string,
+  alpha: number,
+): void {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1.1;
+  ctx.translate(PDF_W - 180, PDF_H - 180);
+
+  ctx.beginPath();
+  ctx.moveTo(90, 180);
+  ctx.lineTo(180, 90);
+  ctx.lineTo(180, 180);
+  ctx.closePath();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(118, 180);
+  ctx.lineTo(180, 118);
+  ctx.moveTo(62, 180);
+  ctx.lineTo(180, 62);
+  ctx.stroke();
+
+  const drawDiamond = (cx: number, cy: number, s: number, dot: boolean) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - s);
+    ctx.lineTo(cx + s, cy);
+    ctx.lineTo(cx, cy + s);
+    ctx.lineTo(cx - s, cy);
+    ctx.closePath();
+    ctx.stroke();
+    if (dot) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+  drawDiamond(150, 135, 14, true);
+  drawDiamond(122, 163, 14, true);
+  drawDiamond(162, 92, 11, false);
+  ctx.restore();
+}
+
+function splitWordToFit(ctx: CanvasRenderingContext2D, word: string, maxWidth: number): string[] {
+  const chunks: string[] = [];
+  let current = '';
+  for (const ch of Array.from(word)) {
+    const test = current + ch;
+    if (current && ctx.measureText(test).width > maxWidth) {
+      chunks.push(current);
+      current = ch;
+    } else {
+      current = test;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+function wrapLines(ctx: CanvasRenderingContext2D, rawText: string, maxWidth: number): string[] {
+  const text = rawText.replace(/\r/g, '');
+  if (!text.trim()) return [];
+  const paragraphs = text.split('\n');
+  const lines: string[] = [];
+
+  for (const para of paragraphs) {
+    const trimmed = para.trim();
+    if (!trimmed) {
+      lines.push('');
+      continue;
+    }
+    const words = trimmed.split(/\s+/);
+    let currentLine = '';
+
+    for (const word of words) {
+      const candidate = currentLine ? `${currentLine} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxWidth) {
+        currentLine = candidate;
+      } else {
+        if (currentLine) {
+          lines.push(currentLine);
+          currentLine = '';
+        }
+        if (ctx.measureText(word).width > maxWidth) {
+          const splitParts = splitWordToFit(ctx, word, maxWidth);
+          for (let i = 0; i < splitParts.length - 1; i += 1) {
+            lines.push(splitParts[i]);
+          }
+          currentLine = splitParts[splitParts.length - 1] || '';
+        } else {
+          currentLine = word;
+        }
+      }
+    }
+    if (currentLine) lines.push(currentLine);
+  }
+
+  return lines;
+}
+
+interface FittedBlock {
+  fontSize: number;
+  lineHeight: number;
+  lines: string[];
+  totalHeight: number;
+}
+
+function fitTextBlock(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxHeight: number,
+  opts: {
+    weight?: string;
+    family?: string;
+    italic?: boolean;
+    maxFontSize: number;
+    minFontSize: number;
+    lineHeightRatio?: number;
+    maxLines?: number;
+  },
+): FittedBlock {
+  const weight = opts.weight ?? '400';
+  const family = opts.family ?? DEFAULT_BODY_FONT;
+  const stylePrefix = opts.italic ? 'italic ' : '';
+  const ratio = opts.lineHeightRatio ?? 1.32;
+
+  const scaledMax = opts.maxFontSize * activeCanvasFontScale;
+  const scaledMin = Math.min(scaledMax, opts.minFontSize * Math.min(1.08, activeCanvasFontScale));
+  let chosenSize = scaledMin;
+  let chosenLines: string[] = [];
+
+  for (let size = scaledMax; size >= scaledMin; size -= 0.75) {
+    ctx.font = `${stylePrefix}${weight} ${size}px ${family}`;
+    const wrapped = wrapLines(ctx, text, maxWidth);
+    const lineHeight = size * ratio;
+    const fitsHeight = wrapped.length * lineHeight <= maxHeight;
+    const fitsLines = opts.maxLines ? wrapped.length <= opts.maxLines : true;
+    chosenSize = size;
+    chosenLines = wrapped;
+    if (fitsHeight && fitsLines) break;
+  }
+
+  const lineHeight = chosenSize * ratio;
+  const maxAllowedByHeight = Math.max(1, Math.floor(maxHeight / lineHeight));
+  const cap = opts.maxLines ? Math.min(opts.maxLines, maxAllowedByHeight) : maxAllowedByHeight;
+
+  if (chosenLines.length > cap) {
+    ctx.font = `${stylePrefix}${weight} ${chosenSize}px ${family}`;
+    const trimmed = chosenLines.slice(0, cap);
+    let last = trimmed[cap - 1];
+    while (last.length > 1 && ctx.measureText(`${last}…`).width > maxWidth) {
+      last = last.slice(0, -1);
+    }
+    trimmed[cap - 1] = `${last.trimEnd()}…`;
+    chosenLines = trimmed;
+  }
+
+  return {
+    fontSize: chosenSize,
+    lineHeight,
+    lines: chosenLines,
+    totalHeight: chosenLines.length * lineHeight,
+  };
+}
+
+function drawFittedLines(
+  ctx: CanvasRenderingContext2D,
+  block: FittedBlock,
+  x: number,
+  y: number,
+  color: string,
+  opts: {
+    weight?: string;
+    family?: string;
+    italic?: boolean;
+    align?: CanvasTextAlign;
+  } = {},
+): void {
+  const stylePrefix = opts.italic ? 'italic ' : '';
+  ctx.font = `${stylePrefix}${opts.weight ?? '400'} ${block.fontSize}px ${opts.family ?? DEFAULT_BODY_FONT}`;
+  ctx.fillStyle = color;
+  ctx.textBaseline = 'top';
+  ctx.textAlign = opts.align ?? 'left';
+
+  block.lines.forEach((line, i) => {
+    ctx.fillText(line, x, y + i * block.lineHeight);
+  });
+}
+
+function drawCanvasHeader(
+  ctx: CanvasRenderingContext2D,
+  theme: ResolvedSlideTheme,
+  kickerText: string,
+  titleText: string,
+  logoImg: HTMLImageElement | null,
+  showRule = false,
+): number {
+  const headerMaxW = logoImg ? 790 : 856;
+  if (logoImg) {
+    drawImageContain(ctx, logoImg, 868, 28, 40, 40);
+  }
+  const kickerBlock = fitTextBlock(ctx, kickerText, headerMaxW, 20, {
+    weight: '600',
+    family: theme.bodyFont,
+    maxFontSize: 10.5,
+    minFontSize: 8.5,
+    maxLines: 1,
+  });
+  drawFittedLines(ctx, kickerBlock, 52, 30, theme.slideAccent, {
+    weight: '600',
+    family: theme.bodyFont,
+  });
+
+  const titleBlock = fitTextBlock(ctx, titleText, headerMaxW, 50, {
+    weight: '700',
+    family: theme.displayFont,
+    maxFontSize: 23,
+    minFontSize: 14,
+    lineHeightRatio: 1.18,
+    maxLines: 2,
+  });
+  drawFittedLines(ctx, titleBlock, 52, 50, theme.text, {
+    weight: '700',
+    family: theme.displayFont,
+  });
+
+  let bottomY = 50 + titleBlock.totalHeight;
+  if (showRule) {
+    ctx.fillStyle = theme.slideAccent;
+    drawRoundRect(ctx, 52, bottomY + 6, 42, 3, 1.5);
+    ctx.fill();
+    bottomY += 16;
+  }
+  return Math.max(106, bottomY + 14);
+}
+
+function renderSlideToCanvas(
+  ctx: CanvasRenderingContext2D,
+  slide: Slide,
+  idx: number,
+  total: number,
+  deck: GeneratedDeck,
+  logoImg: HTMLImageElement | null,
+  slideImg: HTMLImageElement | null,
+  showAnswers: boolean,
+  scale: number,
+): void {
+  const { palette, instituteName, classLabel, footerText, instructorName } = deck.brandKit;
+  const theme = resolveSlideTheme(palette, slide, idx);
+  activeCanvasFontScale = normalizeFontScale(deck.brandKit.fontScale);
+  const displayFam = theme.displayFont || DEFAULT_DISPLAY_FONT;
+  const bodyFam = theme.bodyFont || DEFAULT_BODY_FONT;
+  const hideFooterOnBookend =
+    theme.motifStyle === 'tribal-geometric' &&
+    (slide.layout === 'title' || slide.layout === 'closing');
+
+  ctx.save();
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+
+  ctx.fillStyle = theme.bg;
+  ctx.fillRect(0, 0, PDF_W, PDF_H);
+
+  if (theme.showTopRule) {
+    ctx.fillStyle = theme.slideAccent;
+    ctx.fillRect(0, 0, PDF_W, 5);
+  }
+
+  if (theme.motifStyle === 'tribal-geometric') {
+    drawTribalMotifCanvas(ctx, theme.isBookend ? theme.text : theme.slideAccent, theme.isBookend ? 0.1 : 0.065);
+  }
+
+  if (slide.layout === 'title') {
+    let textX = 56;
+    if (logoImg) {
+      drawImageContain(ctx, logoImg, 56, 62, 60, 60);
+      textX = 132;
+    }
+    const instLine = slide.kicker || `${instituteName}  ·  ${classLabel}`;
+    const instBlock = fitTextBlock(ctx, instLine, PDF_W - textX - 64, 28, {
+      weight: '600',
+      family: bodyFam,
+      maxFontSize: 12,
+      minFontSize: 9,
+      maxLines: 1,
+    });
+    drawFittedLines(ctx, instBlock, textX, logoImg ? 82 : 148, theme.slideAccent, {
+      weight: '600',
+      family: bodyFam,
+    });
+
+    const titleBlock = fitTextBlock(ctx, slide.title, 780, 175, {
+      weight: '700',
+      family: displayFam,
+      maxFontSize: 38,
+      minFontSize: 22,
+      lineHeightRatio: 1.18,
+      maxLines: 3,
+    });
+    drawFittedLines(ctx, titleBlock, 56, 180, theme.text, {
+      weight: '700',
+      family: displayFam,
+    });
+
+    if (slide.subtitle) {
+      const subY = 180 + titleBlock.totalHeight + 18;
+      const subBlock = fitTextBlock(ctx, slide.subtitle, 720, Math.max(48, 390 - subY), {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 16.5,
+        minFontSize: 12,
+        lineHeightRatio: 1.38,
+        maxLines: 3,
+      });
+      drawFittedLines(ctx, subBlock, 56, subY, theme.textMuted, { family: bodyFam });
+    }
+
+    ctx.fillStyle = theme.slideAccent;
+    drawRoundRect(ctx, 56, 408, 64, 4, 2);
+    ctx.fill();
+
+    const metaBlock = fitTextBlock(
+      ctx,
+      `${deck.subject}  ·  ${instructorName || instituteName}`,
+      780,
+      28,
+      { weight: '400', family: bodyFam, maxFontSize: 12, minFontSize: 9.5, maxLines: 1 },
+    );
+    drawFittedLines(ctx, metaBlock, 56, 428, theme.textMuted, { family: bodyFam });
+  } else if (slide.layout === 'section') {
+    if (theme.isBookend) {
+      ctx.fillStyle = theme.slideAccent;
+      drawRoundRect(ctx, PDF_W / 2 - 28, 162, 56, 4, 2);
+      ctx.fill();
+    }
+    const kickerBlock = fitTextBlock(ctx, slide.kicker || 'Section', 760, 28, {
+      weight: '600',
+      family: bodyFam,
+      maxFontSize: 13,
+      minFontSize: 10,
+      maxLines: 1,
+    });
+    drawFittedLines(ctx, kickerBlock, PDF_W / 2, 188, theme.slideAccent, {
+      weight: '600',
+      family: bodyFam,
+      align: 'center',
+    });
+
+    const titleBlock = fitTextBlock(ctx, slide.title, 780, 120, {
+      weight: '700',
+      family: displayFam,
+      maxFontSize: 36,
+      minFontSize: 22,
+      lineHeightRatio: 1.2,
+      maxLines: 3,
+    });
+    drawFittedLines(ctx, titleBlock, PDF_W / 2, 226, theme.text, {
+      weight: '700',
+      family: displayFam,
+      align: 'center',
+    });
+
+    if (slide.subtitle) {
+      const subBlock = fitTextBlock(ctx, slide.subtitle, 680, 72, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 15.5,
+        minFontSize: 11.5,
+        lineHeightRatio: 1.35,
+        maxLines: 3,
+      });
+      drawFittedLines(ctx, subBlock, PDF_W / 2, 226 + titleBlock.totalHeight + 18, theme.textMuted, {
+        family: bodyFam,
+        align: 'center',
+      });
+    }
+  } else if (slide.layout === 'closing') {
+    ctx.fillStyle = theme.slideAccent;
+    drawRoundRect(ctx, PDF_W / 2 - 28, 198, 56, 4, 2);
+    ctx.fill();
+    const titleBlock = fitTextBlock(ctx, slide.title, 760, 110, {
+      weight: '700',
+      family: displayFam,
+      maxFontSize: 40,
+      minFontSize: 24,
+      maxLines: 2,
+    });
+    drawFittedLines(ctx, titleBlock, PDF_W / 2, 228, theme.text, {
+      weight: '700',
+      family: displayFam,
+      align: 'center',
+    });
+    if (slide.subtitle) {
+      const subBlock = fitTextBlock(ctx, slide.subtitle, 680, 64, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 16,
+        minFontSize: 12,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, subBlock, PDF_W / 2, 228 + titleBlock.totalHeight + 18, theme.textMuted, {
+        family: bodyFam,
+        align: 'center',
+      });
+    }
+  } else if (slide.layout === 'two-column') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const panelH = 468 - contentTopY;
+    const isDarkLeft = !slide.leftPanel?.variant || slide.leftPanel.variant === 'dark';
+    drawRoundRect(ctx, 52, contentTopY + 8, 356, panelH - 16, 12);
+    ctx.fillStyle = isDarkLeft
+      ? theme.calloutBg
+      : slide.leftPanel?.variant === 'soft'
+        ? theme.surfaceSoft
+        : theme.surface;
+    ctx.fill();
+    if (!isDarkLeft) {
+      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.stroke();
+    }
+    const leftText = isDarkLeft ? theme.calloutText : theme.text;
+    let ly = contentTopY + 62;
+    if (slide.leftPanel?.eyebrow) {
+      const eb = fitTextBlock(ctx, slide.leftPanel.eyebrow, 300, 22, {
+        weight: '600',
+        family: bodyFam,
+        maxFontSize: 11,
+        minFontSize: 9,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, eb, 80, ly, theme.slideAccent, { weight: '600', family: bodyFam });
+      ly += eb.totalHeight + 10;
+    }
+    const lt = fitTextBlock(ctx, slide.leftPanel?.title || '[Key Point Title]', 300, 88, {
+      weight: '700',
+      family: displayFam,
+      maxFontSize: 22,
+      minFontSize: 15,
+      lineHeightRatio: 1.22,
+      maxLines: 3,
+    });
+    drawFittedLines(ctx, lt, 80, ly, leftText, { weight: '700', family: displayFam });
+    ly += lt.totalHeight + 14;
+    if (slide.leftPanel?.body) {
+      const lb = fitTextBlock(ctx, slide.leftPanel.body, 300, 140, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 13.5,
+        minFontSize: 10,
+        lineHeightRatio: 1.36,
+      });
+      drawFittedLines(ctx, lb, 80, ly, isDarkLeft ? palette.bookendMuted || theme.calloutText : theme.textMuted, {
+        family: bodyFam,
+      });
+    }
+
+    let ry = contentTopY + 26;
+    if (slide.rightHeading) {
+      const rh = fitTextBlock(ctx, slide.rightHeading, 468, 36, {
+        weight: '700',
+        family: displayFam,
+        maxFontSize: 19,
+        minFontSize: 13,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, rh, 440, ry, theme.slideAccent, { weight: '700', family: displayFam });
+      ry += rh.totalHeight + 12;
+    }
+    if (slide.rightBody) {
+      const rb = fitTextBlock(ctx, slide.rightBody, 468, 96, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 13.5,
+        minFontSize: 10.5,
+        lineHeightRatio: 1.36,
+      });
+      drawFittedLines(ctx, rb, 440, ry, theme.text, { family: bodyFam });
+      ry += rb.totalHeight + 18;
+    }
+    for (const b of (slide.bullets || []).slice(0, 5)) {
+      ctx.fillStyle = theme.slideAccent;
+      ctx.beginPath();
+      ctx.arc(447, ry + 8, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      const bb = fitTextBlock(ctx, latexToReadable(b), 446, 48, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 13.5,
+        minFontSize: 10,
+        lineHeightRatio: 1.32,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, bb, 459, ry, theme.text, { family: bodyFam });
+      ry += Math.max(28, bb.totalHeight + 10);
+      if (ry > 460) break;
+    }
+  } else if (slide.layout === 'card-grid-3') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const gap = 22;
+    const cardW = (856 - gap * 2) / 3;
+    const cardH = 248;
+    const cy = Math.max(contentTopY + 24, 178);
+    (slide.cards || []).slice(0, 3).forEach((card, i) => {
+      const cx = 52 + i * (cardW + gap);
+      const cardAccent = card.accent === 'secondary' ? palette.accent : palette.primary;
+      drawRoundRect(ctx, cx, cy, cardW, cardH, 12);
+      ctx.fillStyle = theme.surface;
+      ctx.fill();
+      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.stroke();
+
+      const mb = fitTextBlock(ctx, card.marker || `0${i + 1}`, cardW - 44, 22, {
+        weight: '600',
+        family: MONO_FAMILY,
+        maxFontSize: 11.5,
+        minFontSize: 9,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, mb, cx + 22, cy + 26, cardAccent, { weight: '600', family: MONO_FAMILY });
+
+      const tb = fitTextBlock(ctx, card.title, cardW - 44, 58, {
+        weight: '700',
+        family: displayFam,
+        maxFontSize: 18,
+        minFontSize: 13,
+        lineHeightRatio: 1.24,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, tb, cx + 22, cy + 60, theme.text, { weight: '700', family: displayFam });
+
+      const bb = fitTextBlock(ctx, card.body, cardW - 44, 112, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 13,
+        minFontSize: 10,
+        lineHeightRatio: 1.38,
+      });
+      drawFittedLines(ctx, bb, cx + 22, cy + 66 + tb.totalHeight, theme.textMuted, { family: bodyFam });
+    });
+  } else if (slide.layout === 'card-grid-4') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const gapX = 22;
+    const gapY = 20;
+    const cardW = (856 - gapX) / 2;
+    const cardH = 140;
+    const startY = Math.max(contentTopY + 18, 162);
+    (slide.cards || []).slice(0, 4).forEach((card, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const cx = 52 + col * (cardW + gapX);
+      const cy = startY + row * (cardH + gapY);
+      const cardAccent = card.accent === 'secondary' ? palette.accent : palette.primary;
+      drawRoundRect(ctx, cx, cy, cardW, cardH, 12);
+      ctx.fillStyle = theme.surface;
+      ctx.fill();
+      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.stroke();
+
+      ctx.fillStyle = cardAccent;
+      ctx.beginPath();
+      ctx.arc(cx + 42, cy + 50, 22, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.font = `600 11px ${MONO_FAMILY}`;
+      ctx.fillStyle = '#F8F5EF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(card.marker || `0${i + 1}`, cx + 42, cy + 50);
+
+      const tb = fitTextBlock(ctx, card.title, cardW - 96, 36, {
+        weight: '700',
+        family: displayFam,
+        maxFontSize: 17,
+        minFontSize: 12.5,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, tb, cx + 80, cy + 28, theme.text, { weight: '700', family: displayFam });
+
+      const bb = fitTextBlock(ctx, card.body, cardW - 96, 66, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 12.5,
+        minFontSize: 9.5,
+        lineHeightRatio: 1.35,
+      });
+      drawFittedLines(ctx, bb, cx + 80, cy + 62, theme.textMuted, { family: bodyFam });
+    });
+  } else if (slide.layout === 'table') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const headers = slide.tableHeaders || ['[Column 01]', '[Column 02]', '[Column 03]'];
+    const rows = (slide.tableRows || []).slice(0, 7);
+    const tableY = contentTopY + 18;
+    const tableW = 856;
+    const colW = tableW / Math.max(1, headers.length);
+    const hdrH = 44;
+    const rowH = Math.min(48, (430 - tableY - hdrH) / Math.max(1, rows.length));
+    const hdrColor = slide.tableHeaderTone === 'primary' ? palette.primary : palette.accent;
+
+    ctx.save();
+    drawRoundRect(ctx, 52, tableY, tableW, hdrH + rowH * rows.length, 10);
+    ctx.clip();
+
+    ctx.fillStyle = hdrColor;
+    ctx.fillRect(52, tableY, tableW, hdrH);
+    headers.forEach((h, hIdx) => {
+      const hb = fitTextBlock(ctx, h, colW - 32, 26, {
+        weight: '600',
+        family: bodyFam,
+        maxFontSize: 12.5,
+        minFontSize: 9.5,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, hb, 52 + hIdx * colW + 18, tableY + (hdrH - hb.totalHeight) / 2, '#F8F5EF', {
+        weight: '600',
+        family: bodyFam,
+      });
+    });
+
+    rows.forEach((row, rIdx) => {
+      const ry = tableY + hdrH + rIdx * rowH;
+      ctx.fillStyle = rIdx % 2 === 0 ? theme.surface : theme.surfaceSoft;
+      ctx.fillRect(52, ry, tableW, rowH);
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.lineWidth = 0.75;
+      ctx.beginPath();
+      ctx.moveTo(52, ry);
+      ctx.lineTo(52 + tableW, ry);
+      ctx.stroke();
+
+      row.forEach((cell, cIdx) => {
+        const cb = fitTextBlock(ctx, cell, colW - 32, rowH - 12, {
+          weight: cIdx === 0 ? '600' : '400',
+          family: bodyFam,
+          maxFontSize: 12.5,
+          minFontSize: 9.5,
+          maxLines: 2,
+        });
+        drawFittedLines(
+          ctx,
+          cb,
+          52 + cIdx * colW + 18,
+          ry + (rowH - cb.totalHeight) / 2,
+          cIdx === 0 ? palette.primary : theme.text,
+          { weight: cIdx === 0 ? '600' : '400', family: bodyFam },
+        );
+      });
+    });
+    ctx.restore();
+
+    drawRoundRect(ctx, 52, tableY, tableW, hdrH + rowH * rows.length, 10);
+    ctx.lineWidth = 0.75;
+    ctx.strokeStyle = theme.surfaceBorder;
+    ctx.stroke();
+
+    if (slide.tableNote) {
+      const nb = fitTextBlock(ctx, slide.tableNote, tableW, 28, {
+        weight: '600',
+        family: bodyFam,
+        maxFontSize: 11.5,
+        minFontSize: 9,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, nb, 52, tableY + hdrH + rowH * rows.length + 14, palette.primary, {
+        weight: '600',
+        family: bodyFam,
+      });
+    }
+  } else if (slide.layout === 'chart') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Data Visual', slide.title, logoImg, slide.showAccentRule);
+    const ch = slide.chartData;
+    const boxX = 52;
+    const boxY = contentTopY + 14;
+    const boxW = 856;
+    const boxH = 310;
+    drawRoundRect(ctx, boxX, boxY, boxW, boxH, 12);
+    ctx.fillStyle = theme.surface;
+    ctx.fill();
+    ctx.lineWidth = 0.75;
+    ctx.strokeStyle = theme.surfaceBorder;
+    ctx.stroke();
+
+    if (ch && ch.series.length > 0) {
+      const series = ch.series.slice(0, 8);
+      const maxVal = Math.max(1, ...series.map((d) => Math.max(0, d.value)));
+      const unit = ch.unit || '';
+      const colors = [palette.primary, palette.accent, '#D97706', '#4F46E5', '#0E7490', '#9333EA'];
+
+      if (ch.type === 'pie') {
+        const total = Math.max(1, series.reduce((sum, d) => sum + Math.max(0, d.value), 0));
+        let angle = -Math.PI / 2;
+        const cx = boxX + 240;
+        const cy = boxY + boxH / 2;
+        const r = 104;
+        series.forEach((d, idx) => {
+          const frac = Math.max(0, d.value) / total;
+          const end = angle + frac * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.arc(cx, cy, r, angle, end);
+          ctx.closePath();
+          ctx.fillStyle = colors[idx % colors.length];
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = theme.surface;
+          ctx.stroke();
+
+          // Legend row
+          const ly = boxY + 46 + idx * 32;
+          ctx.fillStyle = colors[idx % colors.length];
+          ctx.fillRect(boxX + 420, ly, 12, 12);
+          ctx.font = `500 12.5px ${bodyFam}`;
+          ctx.fillStyle = theme.text;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`${d.label}  —  ${d.value}${unit} (${Math.round(frac * 100)}%)`, boxX + 442, ly + 6);
+          angle = end;
+        });
+        ctx.beginPath();
+        ctx.arc(cx, cy, 46, 0, Math.PI * 2);
+        ctx.fillStyle = theme.surface;
+        ctx.fill();
+      } else if (ch.type === 'horizontal-bar') {
+        const rowStep = Math.min(38, (boxH - 44) / series.length);
+        series.forEach((d, idx) => {
+          const ry = boxY + 26 + idx * rowStep;
+          const frac = Math.max(0.02, Math.max(0, d.value) / maxVal);
+          ctx.font = `500 12.5px ${bodyFam}`;
+          ctx.fillStyle = theme.text;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(d.label.slice(0, 26), boxX + 28, ry + 10);
+          drawRoundRect(ctx, boxX + 250, ry + 2, 480, 16, 8);
+          ctx.fillStyle = theme.surfaceBorder;
+          ctx.fill();
+          drawRoundRect(ctx, boxX + 250, ry + 2, Math.max(12, 480 * frac), 16, 8);
+          ctx.fillStyle = idx % 2 === 0 ? palette.primary : palette.accent;
+          ctx.fill();
+          ctx.font = `600 12.5px ${bodyFam}`;
+          ctx.fillStyle = theme.text;
+          ctx.textAlign = 'right';
+          ctx.fillText(`${d.value}${unit}`, boxX + boxW - 28, ry + 10);
+        });
+      } else if (ch.type === 'line') {
+        const padL = boxX + 58;
+        const padR = 36;
+        const padT = boxY + 34;
+        const plotW = boxW - 58 - padR;
+        const plotH = boxH - 80;
+        ctx.strokeStyle = theme.surfaceBorder;
+        ctx.lineWidth = 1;
+        [0, 0.5, 1].forEach((t) => {
+          const gy = padT + plotH * (1 - t);
+          ctx.beginPath();
+          ctx.moveTo(padL, gy);
+          ctx.lineTo(padL + plotW, gy);
+          ctx.stroke();
+        });
+        ctx.beginPath();
+        series.forEach((d, idx) => {
+          const x = padL + (series.length > 1 ? (idx / (series.length - 1)) * plotW : plotW / 2);
+          const y = padT + plotH - (Math.max(0, d.value) / maxVal) * plotH;
+          if (idx === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = palette.primary;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        series.forEach((d, idx) => {
+          const x = padL + (series.length > 1 ? (idx / (series.length - 1)) * plotW : plotW / 2);
+          const y = padT + plotH - (Math.max(0, d.value) / maxVal) * plotH;
+          ctx.beginPath();
+          ctx.arc(x, y, 5, 0, Math.PI * 2);
+          ctx.fillStyle = palette.accent;
+          ctx.fill();
+          ctx.font = `600 11.5px ${bodyFam}`;
+          ctx.fillStyle = theme.text;
+          ctx.textAlign = 'center';
+          ctx.fillText(`${d.value}${unit}`, x, y - 12);
+          ctx.font = `500 11px ${bodyFam}`;
+          ctx.fillStyle = theme.textMuted;
+          ctx.fillText(d.label.slice(0, 14), x, padT + plotH + 20);
+        });
+      } else {
+        const slotW = (boxW - 80) / series.length;
+        const barW = Math.min(72, slotW * 0.6);
+        const baseLineY = boxY + boxH - 42;
+        const maxBarH = boxH - 96;
+        ctx.strokeStyle = theme.surfaceBorder;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(boxX + 32, baseLineY);
+        ctx.lineTo(boxX + boxW - 32, baseLineY);
+        ctx.stroke();
+        series.forEach((d, idx) => {
+          const bx = boxX + 40 + idx * slotW + (slotW - barW) / 2;
+          const bh = Math.max(8, (Math.max(0, d.value) / maxVal) * maxBarH);
+          drawRoundRect(ctx, bx, baseLineY - bh, barW, bh, 6);
+          ctx.fillStyle = idx % 2 === 0 ? palette.primary : palette.accent;
+          ctx.fill();
+          ctx.font = `600 12px ${bodyFam}`;
+          ctx.fillStyle = theme.text;
+          ctx.textAlign = 'center';
+          ctx.fillText(`${d.value}${unit}`, bx + barW / 2, baseLineY - bh - 10);
+          ctx.font = `500 11px ${bodyFam}`;
+          ctx.fillStyle = theme.textMuted;
+          ctx.fillText(d.label.slice(0, 14), bx + barW / 2, baseLineY + 18);
+        });
+      }
+
+      if (ch.sourceNote) {
+        ctx.font = `400 10.5px ${bodyFam}`;
+        ctx.fillStyle = theme.textMuted;
+        ctx.textAlign = 'left';
+        ctx.fillText(ch.sourceNote, boxX, boxY + boxH + 18);
+      }
+    }
+  } else if (slide.layout === 'image-text') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const imgX = 52;
+    const imgY = contentTopY + 14;
+    const imgW = 412;
+    const imgH = 290;
+
+    if (slideImg) {
+      drawImageCoverRounded(ctx, slideImg, imgX, imgY, imgW, imgH, 12);
+    } else {
+      drawRoundRect(ctx, imgX, imgY, imgW, imgH, 12);
+      ctx.fillStyle = theme.surfaceSoft;
+      ctx.fill();
+      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.stroke();
+      ctx.font = `500 13px ${bodyFam}`;
+      ctx.fillStyle = theme.textMuted;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(slide.imageLabel || '[Image]', imgX + imgW / 2, imgY + imgH / 2);
+    }
+    if (slide.imageCaption) {
+      const cb = fitTextBlock(ctx, slide.imageCaption, imgW, 24, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 10.5,
+        minFontSize: 8.5,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, cb, imgX, imgY + imgH + 10, theme.textMuted, { family: bodyFam });
+    }
+
+    let ry = imgY + 18;
+    if (slide.rightHeading) {
+      const rh = fitTextBlock(ctx, slide.rightHeading, 412, 42, {
+        weight: '700',
+        family: displayFam,
+        maxFontSize: 20,
+        minFontSize: 14,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, rh, 496, ry, theme.text, { weight: '700', family: displayFam });
+      ry += rh.totalHeight + 12;
+    }
+    if (slide.rightBody) {
+      const rb = fitTextBlock(ctx, slide.rightBody, 412, 110, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 13,
+        minFontSize: 10,
+        lineHeightRatio: 1.38,
+      });
+      drawFittedLines(ctx, rb, 496, ry, theme.textMuted, { family: bodyFam });
+      ry += rb.totalHeight + 18;
+    }
+    for (const b of (slide.bullets || []).slice(0, 4)) {
+      ctx.fillStyle = palette.accent;
+      ctx.beginPath();
+      ctx.arc(502, ry + 8, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      const bb = fitTextBlock(ctx, b, 392, 44, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 13,
+        minFontSize: 10,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, bb, 514, ry, theme.text, { family: bodyFam });
+      ry += Math.max(26, bb.totalHeight + 9);
+    }
+  } else if (slide.layout === 'quote') {
+    ctx.font = `700 66px Georgia, serif`;
+    ctx.fillStyle = palette.primary;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('“', PDF_W / 2, 112);
+
+    const qb = fitTextBlock(ctx, slide.quoteText || slide.title, 760, 175, {
+      weight: '700',
+      family: displayFam,
+      maxFontSize: 27,
+      minFontSize: 17,
+      lineHeightRatio: 1.36,
+    });
+    drawFittedLines(ctx, qb, PDF_W / 2, 186, theme.text, {
+      weight: '700',
+      family: displayFam,
+      align: 'center',
+    });
+
+    const ruleY = 186 + qb.totalHeight + 24;
+    ctx.fillStyle = palette.primary;
+    drawRoundRect(ctx, PDF_W / 2 - 26, ruleY, 52, 3.5, 2);
+    ctx.fill();
+
+    if (slide.quoteAttribution) {
+      const ab = fitTextBlock(ctx, slide.quoteAttribution, 640, 32, {
+        weight: '500',
+        family: bodyFam,
+        maxFontSize: 13,
+        minFontSize: 10,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, ab, PDF_W / 2, ruleY + 18, theme.textMuted, {
+        weight: '500',
+        family: bodyFam,
+        align: 'center',
+      });
+    }
+  } else if (slide.layout === 'comparison') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const gap = 28;
+    const colW = (856 - gap) / 2;
+    const cardH = Math.min(310, 466 - contentTopY - 14);
+    const cy = contentTopY + 16;
+
+    [
+      { side: slide.comparisonLeft, color: palette.primary },
+      { side: slide.comparisonRight, color: palette.accent },
+    ].forEach(({ side, color }, sIdx) => {
+      const cx = 52 + sIdx * (colW + gap);
+      drawRoundRect(ctx, cx, cy, colW, cardH, 12);
+      ctx.fillStyle = theme.surface;
+      ctx.fill();
+      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.stroke();
+
+      ctx.fillStyle = color;
+      ctx.fillRect(cx + 12, cy, colW - 24, 4);
+
+      const tb = fitTextBlock(ctx, side?.title || `[Category ${sIdx === 0 ? 'A' : 'B'}]`, colW - 56, 36, {
+        weight: '700',
+        family: displayFam,
+        maxFontSize: 19,
+        minFontSize: 13.5,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, tb, cx + 28, cy + 28, color, { weight: '700', family: displayFam });
+
+      let iy = cy + 76;
+      for (const item of (side?.items || []).slice(0, 5)) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(cx + 34, iy + 8, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+        const ib = fitTextBlock(ctx, item, colW - 76, 48, {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: 13.5,
+          minFontSize: 10,
+          lineHeightRatio: 1.32,
+          maxLines: 2,
+        });
+        drawFittedLines(ctx, ib, cx + 46, iy, theme.text, { family: bodyFam });
+        iy += Math.max(32, ib.totalHeight + 12);
+        if (iy > cy + cardH - 18) break;
+      }
+    });
+  } else if (slide.layout === 'visual') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const boxY = contentTopY + 12;
+    const boxH = 442 - boxY;
+    if (slideImg) {
+      drawImageContain(ctx, slideImg, 52, boxY, 856, boxH);
+    } else {
+      drawRoundRect(ctx, 52, boxY, 856, boxH, 12);
+      ctx.fillStyle = theme.surfaceSoft;
+      ctx.fill();
+      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.stroke();
+      ctx.font = `500 15px ${bodyFam}`;
+      ctx.fillStyle = theme.textMuted;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(slide.imageLabel || '[Image / Diagram / Map]', PDF_W / 2, boxY + boxH / 2);
+    }
+    if (slide.imageCaption) {
+      const cb = fitTextBlock(ctx, slide.imageCaption, 820, 26, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 11.5,
+        minFontSize: 9,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, cb, PDF_W / 2, boxY + boxH + 12, theme.textMuted, {
+        family: bodyFam,
+        align: 'center',
+      });
+    }
+  } else if (slide.layout === 'mcq') {
+    const kickerText = [`Q${slide.questionNumber ?? idx}`, slide.examTag, slide.difficulty]
+      .filter(Boolean)
+      .join('  ·  ');
+    const contentTopY = drawCanvasHeader(ctx, theme, kickerText, slide.title, logoImg, false);
+    const hasAnswerStrip = showAnswers && Boolean(slide.correctAnswer || slide.explanation);
+    const bottomLimit = hasAnswerStrip ? 416 : 480;
+    const availH = bottomLimit - contentTopY;
+
+    const resolvedMcq = getResolvedMcq(slide);
+    const stemText = latexToReadable(resolvedMcq.questionText);
+    const stemH = Math.min(Math.max(108, availH * 0.42), 146);
+    const optGapY = 14;
+    const optGapX = 16;
+    const optTopY = contentTopY + stemH + 14;
+    const optH = Math.max(66, (bottomLimit - optTopY - optGapY) / 2);
+    const optW = (856 - optGapX) / 2;
+
+    drawRoundRect(ctx, 52, contentTopY, 856, stemH, 10);
+    ctx.fillStyle = theme.surface;
+    ctx.fill();
+    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = theme.surfaceBorder;
+    ctx.stroke();
+
+    const stemBlock = fitTextBlock(ctx, stemText, 816, stemH - 22, {
+      weight: '500',
+      family: bodyFam,
+      maxFontSize: 15.5,
+      minFontSize: 10.5,
+      lineHeightRatio: 1.38,
+    });
+    drawFittedLines(ctx, stemBlock, 72, contentTopY + (stemH - stemBlock.totalHeight) / 2, theme.text, {
+      weight: '500',
+      family: bodyFam,
+    });
+
+    const coords = [
+      { x: 52, y: optTopY },
+      { x: 52 + optW + optGapX, y: optTopY },
+      { x: 52, y: optTopY + optH + optGapY },
+      { x: 52 + optW + optGapX, y: optTopY + optH + optGapY },
+    ];
+    resolvedMcq.options.forEach((opt, oIdx) => {
+      const pos = coords[oIdx];
+      const isCorrect = showAnswers && slide.correctAnswer === opt.label;
+      drawRoundRect(ctx, pos.x, pos.y, optW, optH, 10);
+      ctx.fillStyle = theme.surface;
+      ctx.fill();
+      ctx.lineWidth = isCorrect ? 2 : 0.8;
+      ctx.strokeStyle = isCorrect ? theme.slideAccent : theme.surfaceBorder;
+      ctx.stroke();
+
+      ctx.font = `700 13.5px ${MONO_FAMILY}`;
+      ctx.fillStyle = isCorrect ? theme.slideAccent : theme.secondaryAccent;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${opt.label}.`, pos.x + 16, pos.y + optH / 2);
+
+      const optTextBlock = fitTextBlock(ctx, latexToReadable(opt.text), optW - 58, optH - 14, {
+        weight: isCorrect ? '600' : '400',
+        family: bodyFam,
+        maxFontSize: 13.5,
+        minFontSize: 9.5,
+        lineHeightRatio: 1.3,
+      });
+      drawFittedLines(ctx, optTextBlock, pos.x + 42, pos.y + (optH - optTextBlock.totalHeight) / 2, theme.text, {
+        weight: isCorrect ? '600' : '400',
+        family: bodyFam,
+      });
+    });
+
+    if (hasAnswerStrip) {
+      const stripY = 428;
+      const stripH = 56;
+      drawRoundRect(ctx, 52, stripY, 856, stripH, 10);
+      ctx.fillStyle = theme.calloutBg;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = theme.calloutBorder;
+      ctx.stroke();
+
+      const ansText = slide.correctAnswer
+        ? `Answer: ${slide.correctAnswer}  —  ${latexToReadable(slide.explanation || '')}`
+        : latexToReadable(slide.explanation || '');
+      const ansBlock = fitTextBlock(ctx, ansText, 820, stripH - 14, {
+        weight: '500',
+        family: bodyFam,
+        maxFontSize: 11.5,
+        minFontSize: 8.5,
+        lineHeightRatio: 1.3,
+      });
+      drawFittedLines(
+        ctx,
+        ansBlock,
+        70,
+        stripY + (stripH - ansBlock.totalHeight) / 2,
+        theme.calloutIsDark ? theme.calloutText : theme.text,
+        { weight: '500', family: bodyFam },
+      );
+    }
+  } else if (slide.layout === 'mcq-bilingual') {
+    const kickerText = [`Q${slide.questionNumber ?? idx}`, 'HI | EN', slide.examTag, slide.difficulty]
+      .filter(Boolean)
+      .join('  ·  ');
+    const contentTopY = drawCanvasHeader(ctx, theme, kickerText, slide.title || '', logoImg, false);
+
+    const colGap = 36;
+    const colW = (856 - colGap) / 2;
+    const leftX = 52;
+    const rightX = 52 + colW + colGap;
+    const midX = 52 + colW + colGap / 2;
+
+    // Subtle vertical split rule
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(midX, contentTopY + 2);
+    ctx.lineTo(midX, 372);
+    ctx.lineWidth = 0.9;
+    ctx.strokeStyle = theme.surfaceBorder;
+    ctx.stroke();
+    ctx.restore();
+
+    const drawLangColumn = (
+      x: number,
+      langLabel: string,
+      labelColor: string,
+      stemRaw: string,
+      optsRaw: Array<{ label: 'A' | 'B' | 'C' | 'D'; text: string }>,
+    ) => {
+      ctx.font = `700 9.5px ${bodyFam}`;
+      ctx.fillStyle = labelColor;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(langLabel, x, contentTopY);
+
+      const stemBlock = fitTextBlock(ctx, latexToReadable(stemRaw), colW - 4, 72, {
+        weight: '600',
+        family: bodyFam,
+        maxFontSize: 12.2,
+        minFontSize: 8.6,
+        lineHeightRatio: 1.32,
+      });
+      drawFittedLines(ctx, stemBlock, x, contentTopY + 15, theme.text, {
+        weight: '600',
+        family: bodyFam,
+      });
+
+      const optTopY = Math.max(contentTopY + 96, 198);
+      const optGapY = 8;
+      const optH = Math.max(33, (370 - optTopY - optGapY * 3) / 4);
+      (['A', 'B', 'C', 'D'] as const).forEach((lbl, oIdx) => {
+        const found = optsRaw.find((o) => o.label === lbl);
+        const isCorrect = showAnswers && slide.correctAnswer === lbl;
+        const y = optTopY + oIdx * (optH + optGapY);
+
+        drawRoundRect(ctx, x, y, colW, optH, 7);
+        ctx.fillStyle = theme.surface;
+        ctx.fill();
+        ctx.lineWidth = isCorrect ? 1.8 : 0.75;
+        ctx.strokeStyle = isCorrect ? theme.slideAccent : theme.surfaceBorder;
+        ctx.stroke();
+
+        ctx.font = `700 10.5px ${MONO_FAMILY}`;
+        ctx.fillStyle = isCorrect ? theme.slideAccent : theme.secondaryAccent;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${lbl}.`, x + 11, y + optH / 2);
+
+        const optBlock = fitTextBlock(ctx, latexToReadable(found?.text || ''), colW - 38, optH - 8, {
+          weight: isCorrect ? '600' : '400',
+          family: bodyFam,
+          maxFontSize: 10.5,
+          minFontSize: 7.5,
+          lineHeightRatio: 1.24,
+        });
+        drawFittedLines(ctx, optBlock, x + 28, y + (optH - optBlock.totalHeight) / 2, theme.text, {
+          weight: isCorrect ? '600' : '400',
+          family: bodyFam,
+        });
+      });
+    };
+
+    const enOpts = slide.options || [];
+    const hiOpts = slide.optionsHi && slide.optionsHi.length > 0 ? slide.optionsHi : enOpts;
+    drawLangColumn(
+      leftX,
+      'हिन्दी',
+      theme.slideAccent,
+      slide.questionTextHi || slide.questionText || slide.subtitle || '',
+      hiOpts,
+    );
+    drawLangColumn(
+      rightX,
+      'English',
+      theme.secondaryAccent,
+      slide.questionText || slide.subtitle || slide.questionTextHi || '',
+      enOpts.length > 0 ? enOpts : hiOpts,
+    );
+
+    // Bottom Explanation / Live Board Work Space
+    const hasAnswerStrip =
+      showAnswers && Boolean(slide.correctAnswer || slide.explanation || slide.explanationHi);
+    const boxY = 384;
+    const boxH = 100;
+    ctx.save();
+    drawRoundRect(ctx, 52, boxY, 856, boxH, 9);
+    ctx.fillStyle = hasAnswerStrip ? theme.calloutBg : theme.surface;
+    ctx.fill();
+    ctx.setLineDash([4, 3]);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = hasAnswerStrip ? theme.calloutBorder : theme.surfaceBorder;
+    ctx.stroke();
+    ctx.restore();
+
+    if (hasAnswerStrip) {
+      const expJoined = [slide.explanationHi, slide.explanation]
+        .filter(Boolean)
+        .map((t) => latexToReadable(t || ''))
+        .join('   |   ');
+      const ansText = slide.correctAnswer
+        ? `Answer: ${slide.correctAnswer}${expJoined ? `  —  ${expJoined}` : ''}`
+        : expJoined;
+      const ansBlock = fitTextBlock(ctx, ansText, 824, 42, {
+        weight: '500',
+        family: bodyFam,
+        maxFontSize: 10.5,
+        minFontSize: 7.5,
+        lineHeightRatio: 1.28,
+      });
+      drawFittedLines(
+        ctx,
+        ansBlock,
+        68,
+        boxY + 10,
+        theme.calloutIsDark ? theme.calloutText : theme.text,
+        { weight: '500', family: bodyFam },
+      );
+    } else {
+      ctx.font = `600 9.5px ${bodyFam}`;
+      ctx.fillStyle = theme.textMuted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('हल / Explanation Space', 68, boxY + 10);
+    }
+
+    // Subtle dotted writing guide lines
+    ctx.save();
+    ctx.setLineDash([2, 3]);
+    ctx.lineWidth = 0.7;
+    ctx.strokeStyle = hasAnswerStrip ? theme.calloutBorder : theme.surfaceBorder;
+    [boxY + 58, boxY + 79].forEach((ly) => {
+      ctx.beginPath();
+      ctx.moveTo(68, ly);
+      ctx.lineTo(892, ly);
+      ctx.stroke();
+    });
+    ctx.restore();
+  } else if (slide.layout === 'mcq-bilingual-stacked') {
+    const resolvedEn = getResolvedMcq(slide);
+    const kickerParts = [
+      `Q${slide.questionNumber ?? idx}.`,
+      slide.examTag ? `[${slide.examTag}]` : '',
+      slide.difficulty || '',
+    ].filter(Boolean);
+    ctx.font = `700 ${Math.round(10.5 * activeCanvasFontScale * 10) / 10}px ${bodyFam}`;
+    ctx.fillStyle = theme.slideAccent;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(kickerParts.join('  '), 52, 34);
+
+    const hiStem = latexToReadable((slide.questionTextHi || '').trim());
+    const enStem = latexToReadable(resolvedEn.questionText);
+    const showBothStems =
+      Boolean(hiStem) && Boolean(enStem) && hiStem.toLowerCase() !== enStem.toLowerCase();
+
+    let curY = 56;
+    const primaryStem = hiStem || enStem;
+    const hiBlock = fitTextBlock(ctx, primaryStem, 856, showBothStems ? 46 : 74, {
+      weight: '700',
+      family: displayFam,
+      maxFontSize: 16.5,
+      minFontSize: 11,
+      lineHeightRatio: 1.32,
+      maxLines: 2,
+    });
+    drawFittedLines(ctx, hiBlock, 52, curY, theme.text, {
+      weight: '700',
+      family: displayFam,
+    });
+    curY += hiBlock.totalHeight + 6;
+
+    if (showBothStems) {
+      const enBlock = fitTextBlock(ctx, enStem, 856, 40, {
+        weight: '600',
+        family: bodyFam,
+        maxFontSize: 14.5,
+        minFontSize: 10.5,
+        lineHeightRatio: 1.28,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, enBlock, 52, curY, theme.text, {
+        weight: '600',
+        family: bodyFam,
+      });
+      curY += enBlock.totalHeight + 12;
+    } else {
+      curY += 10;
+    }
+
+    const labels = ['A', 'B', 'C', 'D'] as const;
+    const optH = 29;
+    const optGap = 5;
+    labels.forEach((lbl) => {
+      const hiOpt = latexToReadable(slide.optionsHi?.find((o) => o.label === lbl)?.text || '');
+      const enOpt = latexToReadable(resolvedEn.options.find((o) => o.label === lbl)?.text || '');
+      const optText = joinInlineBilingualOption(hiOpt, enOpt);
+      if (!optText) return;
+      const isCorrect = showAnswers && slide.correctAnswer === lbl;
+
+      if (isCorrect) {
+        drawRoundRect(ctx, 52, curY, 856, optH, 6);
+        ctx.fillStyle = theme.calloutBg;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = theme.slideAccent;
+        ctx.stroke();
+      }
+
+      ctx.font = `700 ${Math.round(13 * activeCanvasFontScale * 10) / 10}px ${bodyFam}`;
+      ctx.fillStyle = isCorrect ? theme.slideAccent : theme.text;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`(${lbl})`, 62, curY + optH / 2);
+
+      const optBlock = fitTextBlock(ctx, optText, 800, optH - 4, {
+        weight: isCorrect ? '600' : '400',
+        family: bodyFam,
+        maxFontSize: 13,
+        minFontSize: 9.5,
+        lineHeightRatio: 1.2,
+        maxLines: 1,
+      });
+      drawFittedLines(
+        ctx,
+        optBlock,
+        96,
+        curY + (optH - optBlock.totalHeight) / 2,
+        isCorrect && theme.calloutIsDark ? theme.calloutText : theme.text,
+        { weight: isCorrect ? '600' : '400', family: bodyFam },
+      );
+      curY += optH + optGap;
+    });
+
+    // Large open solving box matching board layout
+    const boxY = Math.max(curY + 12, 274);
+    const boxH = Math.max(120, 486 - boxY);
+    const hasAnswerStrip =
+      showAnswers && Boolean(slide.correctAnswer || slide.explanation || slide.explanationHi);
+
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = hasAnswerStrip ? theme.slideAccent : theme.surfaceBorder;
+    ctx.strokeRect(52, boxY, 856, boxH);
+    ctx.restore();
+
+    if (hasAnswerStrip) {
+      const expJoined = [slide.explanationHi, slide.explanation]
+        .filter(Boolean)
+        .map((t) => latexToReadable(t || ''))
+        .join('   |   ');
+      const ansText = slide.correctAnswer
+        ? `Answer: (${slide.correctAnswer})${expJoined ? `  —  ${expJoined}` : ''}`
+        : expJoined;
+      const ansBlock = fitTextBlock(ctx, ansText, 824, 44, {
+        weight: '500',
+        family: bodyFam,
+        maxFontSize: 11.5,
+        minFontSize: 8.5,
+        lineHeightRatio: 1.28,
+        maxLines: 2,
+      });
+      drawFittedLines(
+        ctx,
+        ansBlock,
+        68,
+        boxY + 10,
+        theme.calloutIsDark ? theme.calloutText : theme.text,
+        { weight: '500', family: bodyFam },
+      );
+      const divY = boxY + 18 + ansBlock.totalHeight;
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 0.8;
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.beginPath();
+      ctx.moveTo(68, divY);
+      ctx.lineTo(892, divY);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.font = `500 9.5px ${bodyFam}`;
+      ctx.fillStyle = theme.textMuted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('हल / Solving Space', 68, boxY + 10);
+    }
+  } else if (slide.layout === 'formula') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Key Formula', slide.title, logoImg, slide.showAccentRule);
+    const boxY = contentTopY + 6;
+    const boxH = 122;
+    drawRoundRect(ctx, 52, boxY, 856, boxH, 12);
+    ctx.fillStyle = theme.calloutIsDark ? theme.calloutBg : theme.surface;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = theme.calloutIsDark ? theme.calloutBg : theme.slideAccent;
+    ctx.stroke();
+
+    const formulaStr = latexToReadable(slide.formula || '');
+    const hasCap = Boolean(slide.formulaCaption);
+    const formulaBlock = fitTextBlock(ctx, formulaStr, 804, hasCap ? 64 : 96, {
+      weight: '700',
+      family: MONO_FAMILY,
+      maxFontSize: 21,
+      minFontSize: 12,
+      maxLines: 2,
+    });
+    drawFittedLines(
+      ctx,
+      formulaBlock,
+      PDF_W / 2,
+      boxY + (hasCap ? 18 + (64 - formulaBlock.totalHeight) / 2 : (boxH - formulaBlock.totalHeight) / 2),
+      theme.calloutIsDark ? theme.calloutText : theme.slideAccent,
+      { weight: '700', family: MONO_FAMILY, align: 'center' },
+    );
+
+    if (slide.formulaCaption) {
+      const capBlock = fitTextBlock(ctx, slide.formulaCaption, 800, 28, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 11,
+        minFontSize: 9,
+        maxLines: 1,
+      });
+      drawFittedLines(
+        ctx,
+        capBlock,
+        PDF_W / 2,
+        boxY + 86,
+        theme.calloutIsDark ? palette.bookendMuted || theme.calloutText : theme.textMuted,
+        { family: bodyFam, align: 'center' },
+      );
+    }
+
+    let curY = boxY + boxH + 26;
+    const bullets = (slide.bullets || []).slice(0, 6);
+    const perBulletH = bullets.length > 0 ? Math.min(54, (480 - curY) / bullets.length) : 40;
+    for (const b of bullets) {
+      ctx.fillStyle = theme.slideAccent;
+      ctx.beginPath();
+      ctx.arc(62, curY + 8, 3, 0, Math.PI * 2);
+      ctx.fill();
+      const bBlock = fitTextBlock(ctx, latexToReadable(b), 824, Math.max(22, perBulletH - 6), {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 13.5,
+        minFontSize: 10,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, bBlock, 74, curY, theme.text, { family: bodyFam });
+      curY += Math.max(perBulletH, bBlock.totalHeight + 10);
+      if (curY > 475) break;
+    }
+  } else if (slide.layout === 'worked-example') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Worked Example', slide.title, logoImg, slide.showAccentRule);
+    let curY = contentTopY;
+    if (slide.subtitle) {
+      const subBlock = fitTextBlock(ctx, slide.subtitle, 856, 36, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 12.5,
+        minFontSize: 9.5,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, subBlock, 52, curY, theme.textMuted, { family: bodyFam });
+      curY += subBlock.totalHeight + 12;
+    }
+    const bottomLimit = slide.callout ? 422 : 480;
+    const steps = (slide.steps || []).slice(0, 4);
+    const gap = 12;
+    const cardH =
+      steps.length > 0
+        ? Math.min(84, (bottomLimit - curY - gap * (steps.length - 1)) / steps.length)
+        : 70;
+    steps.forEach((st, stIdx) => {
+      drawRoundRect(ctx, 52, curY, 856, cardH, 10);
+      ctx.fillStyle = theme.surface;
+      ctx.fill();
+      ctx.lineWidth = 0.8;
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.stroke();
+
+      const hb = fitTextBlock(ctx, `Step ${stIdx + 1} · ${st.stepTitle}`, 816, 18, {
+        weight: '700',
+        family: bodyFam,
+        maxFontSize: 11.5,
+        minFontSize: 9,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, hb, 72, curY + 10, theme.slideAccent, { weight: '700', family: bodyFam });
+
+      const bodyText = `${latexToReadable(st.content)}${st.formula ? `   |   ${latexToReadable(st.formula)}` : ''}`;
+      const bb = fitTextBlock(ctx, bodyText, 816, Math.max(20, cardH - 34), {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 11.5,
+        minFontSize: 9,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, bb, 72, curY + 29, theme.text, { family: bodyFam });
+      curY += cardH + gap;
+    });
+    if (slide.callout) {
+      drawRoundRect(ctx, 52, 430, 856, 52, 10);
+      ctx.fillStyle = theme.calloutBg;
+      ctx.fill();
+      const cb = fitTextBlock(ctx, latexToReadable(slide.callout), 818, 38, {
+        weight: '600',
+        family: bodyFam,
+        maxFontSize: 11.5,
+        minFontSize: 9,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, cb, 72, 430 + (52 - cb.totalHeight) / 2, theme.calloutText, {
+        weight: '600',
+        family: bodyFam,
+      });
+    }
+  } else {
+    // Concept / Standard Information / Summary
+    const contentTopY = drawCanvasHeader(
+      ctx,
+      theme,
+      slide.kicker || (slide.layout === 'summary' ? 'Session Recap' : deck.subject),
+      slide.title,
+      logoImg,
+      slide.showAccentRule,
+    );
+    let curY = contentTopY + 4;
+    if (slide.subtitle) {
+      const subBlock = fitTextBlock(ctx, slide.subtitle, 856, 40, {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 13.5,
+        minFontSize: 10,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, subBlock, 52, curY, theme.textMuted, { family: bodyFam });
+      curY += subBlock.totalHeight + 16;
+    }
+    const bottomLimit = slide.callout ? 414 : 478;
+    const bullets = (slide.bullets || []).slice(0, 8);
+    const perBulletH = bullets.length > 0 ? Math.min(56, (bottomLimit - curY) / bullets.length) : 40;
+    for (const b of bullets) {
+      ctx.fillStyle = theme.slideAccent;
+      ctx.beginPath();
+      ctx.arc(62, curY + 9, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      const bb = fitTextBlock(ctx, latexToReadable(b), 824, Math.max(22, perBulletH - 6), {
+        weight: '400',
+        family: bodyFam,
+        maxFontSize: 14.5,
+        minFontSize: 10,
+        lineHeightRatio: 1.34,
+        maxLines: 3,
+      });
+      drawFittedLines(ctx, bb, 75, curY, theme.text, { family: bodyFam });
+      curY += Math.max(perBulletH, bb.totalHeight + 10);
+      if (curY > bottomLimit - 10) break;
+    }
+    if (slide.callout) {
+      drawRoundRect(ctx, 52, 424, 856, 56, 10);
+      ctx.fillStyle = theme.calloutBg;
+      ctx.fill();
+      const cb = fitTextBlock(ctx, latexToReadable(slide.callout), 818, 42, {
+        weight: '500',
+        family: bodyFam,
+        maxFontSize: 12,
+        minFontSize: 9,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, cb, 72, 424 + (56 - cb.totalHeight) / 2, theme.calloutText, {
+        weight: '500',
+        family: bodyFam,
+      });
+    }
+  }
+
+  if (!hideFooterOnBookend) {
+    ctx.strokeStyle = theme.isBookend ? '#4A3127' : theme.surfaceBorder;
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    ctx.moveTo(0, 496);
+    ctx.lineTo(PDF_W, 496);
+    ctx.stroke();
+
+    ctx.font = `400 10px ${bodyFam}`;
+    ctx.fillStyle = theme.textMuted;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${footerText || instituteName}  ·  ${classLabel}`, 52, 518, 760);
+
+    ctx.font = `500 10px ${MONO_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(`${idx + 1} / ${total}`, PDF_W - 52, 518);
+  }
+
+  ctx.restore();
+}
+
+async function waitForExportFonts(): Promise<void> {
+  if (typeof document === 'undefined' || !document.fonts) return;
+  try {
+    await Promise.race([
+      Promise.all([
+        document.fonts.ready,
+        document.fonts.load('400 16px "Poppins"'),
+        document.fonts.load('500 16px "Poppins"'),
+        document.fonts.load('600 16px "Poppins"'),
+        document.fonts.load('700 24px "Poppins"'),
+        document.fonts.load('800 24px "Poppins"'),
+        document.fonts.load('400 16px "Noto Sans Devanagari"'),
+        document.fonts.load('600 16px "Noto Sans Devanagari"'),
+      ]),
+      new Promise((resolve) => window.setTimeout(resolve, 3500)),
+    ]);
+  } catch {
+    // Proceed with available fonts
+  }
+}
+
+export const PDF_EXPORT_DPI = 320;
+// Logical 16:9 slide (960 × 540 pt) rendered at 4267 × 2400 px (browser-safe 320 DPI for 13.33 × 7.5 in)
+export const PDF_EXPORT_SCALE = PDF_EXPORT_DPI / 72;
+export const PDF_PAGE_WIDTH_CM = 140;
+export const PDF_PAGE_HEIGHT_CM = 78;
+
+function setJsPdfFillHex(doc: jsPDF, hex: string, fallback = 'FFFFFF'): void {
+  const cleaned = cleanHex(hex || '');
+  const safe = /^[0-9A-F]{6}$/.test(cleaned) ? cleaned : fallback;
+  doc.setFillColor(
+    parseInt(safe.slice(0, 2), 16),
+    parseInt(safe.slice(2, 4), 16),
+    parseInt(safe.slice(4, 6), 16),
+  );
+}
+
+export async function downloadPdf(deck: GeneratedDeck, showAnswers = true): Promise<void> {
+  await waitForExportFonts();
+
+  const scale = PDF_EXPORT_SCALE;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(PDF_W * scale); // 4267 px (crisp browser-safe raster)
+  canvas.height = Math.round(PDF_H * scale); // 2400 px (crisp browser-safe raster)
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not initialize PDF canvas renderer.');
+  }
+
+  const exportSlides = prepareSlidesForExport(deck.slides, showAnswers);
+  const logoImg = await loadImageSafe(deck.brandKit.logoDataUrl);
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'cm',
+    format: [PDF_PAGE_WIDTH_CM, PDF_PAGE_HEIGHT_CM],
+    compress: true,
+  });
+
+  // Fit 16:9 slide cleanly inside 140 × 78 cm with zero distortion
+  const slideAspect = PDF_W / PDF_H;
+  const pageAspect = PDF_PAGE_WIDTH_CM / PDF_PAGE_HEIGHT_CM;
+  const fitW = pageAspect >= slideAspect ? slideAspect * PDF_PAGE_HEIGHT_CM : PDF_PAGE_WIDTH_CM;
+  const fitH = pageAspect >= slideAspect ? PDF_PAGE_HEIGHT_CM : PDF_PAGE_WIDTH_CM / slideAspect;
+  const offsetX = (PDF_PAGE_WIDTH_CM - fitW) / 2;
+  const offsetY = (PDF_PAGE_HEIGHT_CM - fitH) / 2;
+
+  const total = exportSlides.length;
+  for (let idx = 0; idx < total; idx += 1) {
+    if (idx > 0) doc.addPage([PDF_PAGE_WIDTH_CM, PDF_PAGE_HEIGHT_CM], 'landscape');
+    const slide = exportSlides[idx];
+    const theme = resolveSlideTheme(deck.brandKit.palette, slide, idx);
+
+    // Fill the entire 140 × 78 cm page with the slide background so the tiny margin blends seamlessly
+    setJsPdfFillHex(doc, theme.bg);
+    doc.rect(0, 0, PDF_PAGE_WIDTH_CM, PDF_PAGE_HEIGHT_CM, 'F');
+    if (theme.showTopRule) {
+      setJsPdfFillHex(doc, theme.slideAccent);
+      doc.rect(0, 0, PDF_PAGE_WIDTH_CM, (5 / PDF_H) * fitH, 'F');
+    }
+
+    const slideImg = await loadImageSafe(slide.imageDataUrl);
+    renderSlideToCanvas(ctx, slide, idx, total, deck, logoImg, slideImg, showAnswers, scale);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.94);
+    doc.addImage(dataUrl, 'JPEG', offsetX, offsetY, fitW, fitH, undefined, 'FAST');
+  }
+
+  const suffix = showAnswers ? '-140x78cm' : '-questions-140x78cm';
+  doc.save(`${slugify(deck.title)}${suffix}.pdf`);
+}
+
+/**
+ * Exports a single slide at exact 4K 3840 × 2160 px PNG resolution per blueprint spec.
+ */
+export async function downloadSlide4kPng(
+  deck: GeneratedDeck,
+  slideIndex = 0,
+  showAnswers = true,
+): Promise<void> {
+  await waitForExportFonts();
+  const safeIdx = Math.max(0, Math.min(slideIndex, deck.slides.length - 1));
+  const slide = deck.slides[safeIdx];
+  const scale = 4; // 960×4 = 3840, 540×4 = 2160 (exact 4K 16:9)
+
+  const canvas = document.createElement('canvas');
+  canvas.width = PDF_W * scale;
+  canvas.height = PDF_H * scale;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not initialize 4K canvas renderer.');
+
+  const logoImg = await loadImageSafe(deck.brandKit.logoDataUrl);
+  const slideImg = await loadImageSafe(slide.imageDataUrl);
+  renderSlideToCanvas(ctx, slide, safeIdx, deck.slides.length, deck, logoImg, slideImg, showAnswers, scale);
+
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slugify(deck.title)}-slide-${safeIdx + 1}-4k.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 'image/png');
+}
+
+function escapeXml(str = ''): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/**
+ * Exports a crisp 1920 × 1080 vector SVG slide preserving editable <text> nodes.
+ */
+export function generateSlideSvg(
+  deck: GeneratedDeck,
+  slideIndex = 0,
+): string {
+  const safeIdx = Math.max(0, Math.min(slideIndex, deck.slides.length - 1));
+  const slide = deck.slides[safeIdx];
+  const { palette, instituteName, classLabel, footerText } = deck.brandKit;
+  const theme = resolveSlideTheme(palette, slide, safeIdx);
+  const displayFam = escapeXml(theme.displayFont);
+  const bodyFam = escapeXml(theme.bodyFont);
+  const motif =
+    theme.motifStyle === 'tribal-geometric'
+      ? `<g transform="translate(1560 720)" opacity="${theme.isBookend ? '0.1' : '0.07'}" fill="none" stroke="${theme.isBookend ? theme.text : theme.slideAccent}" stroke-width="2">
+          <path d="M180 360L360 180V360H180Z"/>
+          <path d="M236 360L360 236M124 360L360 124"/>
+          <path d="M270 270L300 240L330 270L300 300Z"/>
+          <path d="M214 326L244 296L274 326L244 356Z"/>
+        </g>`
+      : '';
+
+  let body = '';
+  if (slide.layout === 'title' || slide.layout === 'section' || slide.layout === 'closing') {
+    const centered = slide.layout !== 'title';
+    const x = centered ? 960 : 112;
+    const anchor = centered ? 'middle' : 'start';
+    body = `
+      ${slide.kicker ? `<text x="${x}" y="${centered ? 420 : 380}" text-anchor="${anchor}" font-family="${bodyFam}" font-size="24" font-weight="600" fill="${theme.slideAccent}">${escapeXml(slide.kicker)}</text>` : ''}
+      <text x="${x}" y="${centered ? 510 : 480}" text-anchor="${anchor}" font-family="${displayFam}" font-size="80" font-weight="700" fill="${theme.text}">${escapeXml(slide.title)}</text>
+      ${slide.subtitle ? `<text x="${x}" y="${centered ? 590 : 570}" text-anchor="${anchor}" font-family="${bodyFam}" font-size="32" fill="${theme.textMuted}">${escapeXml(slide.subtitle)}</text>` : ''}
+      <rect x="${centered ? 904 : 112}" y="${centered ? 340 : 650}" width="112" height="7" rx="3.5" fill="${theme.slideAccent}"/>
+    `;
+  } else if (slide.layout === 'chart' && slide.chartData) {
+    const ch = slide.chartData;
+    const series = ch.series.slice(0, 8);
+    const maxVal = Math.max(1, ...series.map((d) => Math.max(0, d.value)));
+    const slotW = 1520 / Math.max(1, series.length);
+    const barW = Math.min(130, slotW * 0.56);
+    const unit = ch.unit || '';
+    const bars = series
+      .map((d, idx) => {
+        const x = 200 + idx * slotW + (slotW - barW) / 2;
+        const h = Math.max(12, (Math.max(0, d.value) / maxVal) * 460);
+        const y = 780 - h;
+        const fill = idx % 2 === 0 ? palette.primary : palette.accent;
+        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="10" fill="${fill}"/>
+          <text x="${(x + barW / 2).toFixed(1)}" y="${(y - 16).toFixed(1)}" text-anchor="middle" font-family="${bodyFam}" font-size="24" font-weight="700" fill="${theme.text}">${escapeXml(`${d.value}${unit}`)}</text>
+          <text x="${(x + barW / 2).toFixed(1)}" y="828" text-anchor="middle" font-family="${bodyFam}" font-size="22" fill="${theme.textMuted}">${escapeXml(d.label)}</text>`;
+      })
+      .join('\n');
+    body = `
+      ${slide.kicker ? `<text x="104" y="88" font-family="${bodyFam}" font-size="22" font-weight="600" fill="${theme.slideAccent}">${escapeXml(slide.kicker)}</text>` : ''}
+      <text x="104" y="148" font-family="${displayFam}" font-size="48" font-weight="700" fill="${theme.text}">${escapeXml(slide.title)}</text>
+      <rect x="104" y="220" width="1712" height="660" rx="24" fill="${theme.surface}" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
+      <line x1="168" y1="780" x2="1752" y2="780" stroke="${theme.surfaceBorder}" stroke-width="2"/>
+      ${bars}
+      ${ch.sourceNote ? `<text x="104" y="924" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml(ch.sourceNote)}</text>` : ''}
+      <line x1="0" y1="992" x2="1920" y2="992" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
+      <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml(`${footerText || instituteName}  ·  ${classLabel}`)}</text>
+      <text x="1816" y="1038" text-anchor="end" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${safeIdx + 1} / ${deck.slides.length}</text>
+    `;
+  } else {
+    body = `
+      ${slide.kicker ? `<text x="104" y="88" font-family="${bodyFam}" font-size="22" font-weight="600" fill="${theme.slideAccent}">${escapeXml(slide.kicker)}</text>` : ''}
+      <text x="104" y="148" font-family="${displayFam}" font-size="48" font-weight="700" fill="${theme.text}">${escapeXml(slide.title)}</text>
+      ${slide.showAccentRule ? `<rect x="104" y="172" width="84" height="5" rx="2.5" fill="${theme.slideAccent}"/>` : ''}
+      ${(slide.bullets || []).slice(0, 6).map((b, i) => `<circle cx="118" cy="${262 + i * 74}" r="6" fill="${theme.slideAccent}"/><text x="142" y="${272 + i * 74}" font-family="${bodyFam}" font-size="30" fill="${theme.text}">${escapeXml(b)}</text>`).join('\n')}
+      ${slide.quoteText ? `<text x="960" y="520" text-anchor="middle" font-family="${displayFam}" font-size="48" font-weight="700" fill="${theme.text}">${escapeXml(slide.quoteText)}</text>` : ''}
+      ${slide.callout ? `<rect x="104" y="846" width="1712" height="112" rx="18" fill="${theme.calloutBg}"/><text x="144" y="914" font-family="${bodyFam}" font-size="26" font-weight="500" fill="${theme.calloutText}">${escapeXml(slide.callout)}</text>` : ''}
+      <line x1="0" y1="992" x2="1920" y2="992" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
+      <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml(`${footerText || instituteName}  ·  ${classLabel}`)}</text>
+      <text x="1816" y="1038" text-anchor="end" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${safeIdx + 1} / ${deck.slides.length}</text>
+    `;
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <rect width="1920" height="1080" fill="${theme.bg}"/>
+  ${theme.showTopRule ? `<rect width="1920" height="10" fill="${theme.slideAccent}"/>` : ''}
+  ${motif}
+  ${body}
+</svg>`;
+}
+
+export function downloadSlideSvg(deck: GeneratedDeck, slideIndex = 0): void {
+  const safeIdx = Math.max(0, Math.min(slideIndex, deck.slides.length - 1));
+  const svg = generateSlideSvg(deck, safeIdx);
+  downloadTextFile(`${slugify(deck.title)}-slide-${safeIdx + 1}.svg`, svg, 'image/svg+xml');
+}
+
+export function downloadTextFile(filename: string, content: string, mimeType = 'text/plain') {
+  const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
