@@ -1481,7 +1481,7 @@ Rules:
         bilingualMcq
           ? `"layout": "${bilingualLayoutName}" with BOTH Hindi (questionTextHi, optionsHi A-D, explanationHi in crisp Unicode Devanagari) AND English (questionText, options A-D, explanation), translating accurately if source is single-language`
           : '"layout": "mcq" with options A, B, C, D and questionText'
-      }. NEVER omit questionText or options — every MCQ MUST have all 4 non-empty options A–D. For "Match the Following" (List-I / List-II) questions, include the full stem PLUS List-I and List-II lines separated by \\n inside questionText and questionTextHi, and put the 4 matching code combinations (e.g. "1-(d), 2-(a), 3-(c), 4-(b)") inside options and optionsHi A–D. NEVER leave an MCQ blank or put its answer only on the summary slide. Include questionNumber and ${
+      }. NEVER omit questionText or options — every MCQ MUST have all 4 non-empty options A–D. For "Match the Following" (List-I / List-II) questions, include the full stem PLUS List-I and List-II lines separated by \\n inside questionText and questionTextHi, and put the 4 matching code combinations (e.g. "1-(d), 2-(a), 3-(c), 4-(b)") inside options and optionsHi A–D. Keep explanations concise (1-2 short sentences) so the JSON always completes cleanly. NEVER leave an MCQ blank or put its answer only on the summary slide. Include questionNumber and ${
         includeAnswers ? 'correctAnswer and a clear explanation' : 'a brief hint in explanation'
       }.
 7. ${includeSummary ? 'Include a concise final "summary" slide.' : 'No final summary slide is strictly required.'}
@@ -1554,7 +1554,16 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
           event_type?: string;
           step?: { type?: string };
           delta?: { type?: string; text?: string; summary?: string };
+          interaction?: { output_text?: string };
         };
+
+        if (
+          ev.event_type === 'interaction.completed' &&
+          typeof ev.interaction?.output_text === 'string' &&
+          ev.interaction.output_text.trim().length > jsonBuffer.trim().length
+        ) {
+          jsonBuffer = ev.interaction.output_text;
+        }
 
         if (ev.event_type === 'step.start') {
           if (ev.step?.type === 'thought' && !enteredThinking) {
@@ -1682,8 +1691,50 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
         nextStepLabel: 'Finalizing slides',
       });
 
-      const parsedJson = safeParseJsonObject(jsonBuffer);
-      const rawSlides = parsedJson && Array.isArray(parsedJson.slides) ? parsedJson.slides : [];
+      let parsedJson = safeParseJsonObject(jsonBuffer);
+      let rawSlides = parsedJson && Array.isArray(parsedJson.slides) ? parsedJson.slides : [];
+
+      // If streamed JSON truncated mid-object (common on fast streams), retry once non-streaming
+      if ((!parsedJson || rawSlides.length === 0) && !clientClosed) {
+        const elapsed = Date.now() - requestStartedAt;
+        const remainingMs = Math.min(32_000, Math.max(8_000, 52_000 - elapsed));
+        if (elapsed < 44_000) {
+          sendEvent('status', {
+            phase: 'finalize',
+            percent: 96,
+            headline: 'Re-reading full JSON output to complete every slide',
+          });
+          try {
+            const fallbackRes = await withTimeout(
+              ai.interactions.create({
+                model: 'gemini-3.5-flash-lite',
+                system_instruction: systemInstruction,
+                input: inputContent,
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: SLIDE_SCHEMA,
+                },
+                stream: false,
+                store: false,
+              }),
+              remainingMs,
+              'gemini-3.5-flash-lite-recovery',
+            );
+            const fallbackParsed = safeParseJsonObject(fallbackRes.output_text || '');
+            if (fallbackParsed && Array.isArray(fallbackParsed.slides) && fallbackParsed.slides.length > 0) {
+              parsedJson = fallbackParsed;
+              rawSlides = fallbackParsed.slides;
+            }
+          } catch (recoverErr) {
+            console.error(
+              'Non-stream recovery error:',
+              recoverErr instanceof Error ? recoverErr.message : String(recoverErr),
+            );
+          }
+        }
+      }
+
       if (!parsedJson || rawSlides.length === 0) {
         sendEvent('error', {
           message: 'No slides could be extracted from the provided input. Please try again.',
