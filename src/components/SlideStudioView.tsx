@@ -99,18 +99,37 @@ export default function SlideStudioView({
   }, [deck.slides, slideQuery]);
 
   useEffect(() => {
-    if (!isPresenting) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' || e.key === ' ') {
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (isPresenting) {
+        if (e.key === 'ArrowRight' || e.key === ' ') {
+          e.preventDefault();
+          setSelectedIndex((prev) => Math.min(deck.slides.length - 1, prev + 1));
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setSelectedIndex((prev) => Math.max(0, prev - 1));
+        } else if (e.key === 'Escape') {
+          setIsPresenting(false);
+        } else if (e.key.toLowerCase() === 'a') {
+          setShowAnswers((prev) => !prev);
+        }
+        return;
+      }
+
+      if (isEditing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'ArrowRight') {
         e.preventDefault();
         setSelectedIndex((prev) => Math.min(deck.slides.length - 1, prev + 1));
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setSelectedIndex((prev) => Math.max(0, prev - 1));
-      } else if (e.key === 'Escape') {
-        setIsPresenting(false);
-      } else if (e.key.toLowerCase() === 'a') {
-        setShowAnswers((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -212,29 +231,30 @@ export default function SlideStudioView({
       return {
         id,
         layout,
-        kicker: '[Section Label]',
-        title: '[Slide Title]',
+        kicker: 'Key Concept',
+        title: 'Two-Column Overview',
+        subtitle: 'Add a short subtitle or leave blank.',
         leftPanel: {
-          eyebrow: '[Highlight]',
-          title: '[Feature Title]',
-          body: '[Short supporting description]',
+          eyebrow: 'Highlight',
+          title: 'Main Idea',
+          body: 'Short supporting summary for this section.',
           variant: 'dark',
         },
-        rightHeading: '[Subheading]',
-        rightBody: '[Supporting explanation or key notes.]',
-        bullets: ['[Point 1]', '[Point 2]'],
+        rightHeading: 'Key Details',
+        rightBody: 'Supporting explanation or important notes.',
+        bullets: ['First key point', 'Second key point'],
       };
     }
     if (layout === 'card-grid-3') {
       return {
         id,
         layout,
-        kicker: '[Section Label]',
-        title: '[Slide Title]',
+        kicker: 'Overview',
+        title: 'Three Key Points',
         cards: [
-          { marker: '01', title: '[Card Title]', body: '[Short body text]', accent: 'primary' },
-          { marker: '02', title: '[Card Title]', body: '[Short body text]', accent: 'secondary' },
-          { marker: '03', title: '[Card Title]', body: '[Short body text]', accent: 'primary' },
+          { marker: '01', title: 'Card One', body: 'Concise supporting detail.', accent: 'primary' },
+          { marker: '02', title: 'Card Two', body: 'Concise supporting detail.', accent: 'secondary' },
+          { marker: '03', title: 'Card Three', body: 'Concise supporting detail.', accent: 'primary' },
         ],
       };
     }
@@ -242,13 +262,13 @@ export default function SlideStudioView({
       return {
         id,
         layout,
-        kicker: '[Section Label]',
-        title: '[Slide Title]',
+        kicker: 'Overview',
+        title: 'Four Key Concepts',
         cards: [
-          { marker: '01', title: '[Item 1]', body: '[Concise detail]', accent: 'primary' },
-          { marker: '02', title: '[Item 2]', body: '[Concise detail]', accent: 'secondary' },
-          { marker: '03', title: '[Item 3]', body: '[Concise detail]', accent: 'primary' },
-          { marker: '04', title: '[Item 4]', body: '[Concise detail]', accent: 'secondary' },
+          { marker: '01', title: 'Point One', body: 'Concise detail.', accent: 'primary' },
+          { marker: '02', title: 'Point Two', body: 'Concise detail.', accent: 'secondary' },
+          { marker: '03', title: 'Point Three', body: 'Concise detail.', accent: 'primary' },
+          { marker: '04', title: 'Point Four', body: 'Concise detail.', accent: 'secondary' },
         ],
       };
     }
@@ -256,16 +276,16 @@ export default function SlideStudioView({
       return {
         id,
         layout,
-        kicker: '[Section Label]',
-        title: '[Slide Title]',
+        kicker: 'Data Table',
+        title: 'Structured Comparison',
         tableHeaderTone: 'secondary',
-        tableHeaders: ['[Column 1]', '[Column 2]', '[Column 3]'],
+        tableHeaders: ['Column 1', 'Column 2', 'Column 3'],
         tableRows: [
-          ['[Row 1]', '[Value]', '[Note]'],
-          ['[Row 2]', '[Value]', '[Note]'],
-          ['[Row 3]', '[Value]', '[Note]'],
+          ['Row 1', 'Value', 'Note'],
+          ['Row 2', 'Value', 'Note'],
+          ['Row 3', 'Value', 'Note'],
         ],
-        tableNote: '[Optional source or footnote]',
+        tableNote: '',
       };
     }
     if (layout === 'chart') {
@@ -332,22 +352,22 @@ export default function SlideStudioView({
       return {
         id,
         layout,
-        kicker: '[Section Label]',
-        title: '[Slide Title]',
-        imageLabel: '[Image]',
-        imageCaption: '[Optional Caption]',
-        rightHeading: '[Heading]',
-        bullets: ['[Key point 1]', '[Key point 2]', '[Key point 3]'],
+        kicker: 'Visual Concept',
+        title: 'Diagram & Key Notes',
+        imageLabel: 'Visual placeholder',
+        imageCaption: '',
+        rightHeading: 'Key Points',
+        bullets: ['Key point 1', 'Key point 2', 'Key point 3'],
       };
     }
     if (layout === 'quote') {
       return {
         id,
         layout,
-        kicker: '[Key Takeaway]',
-        title: '[Quote Slide]',
-        quoteText: '[Key quotation or central takeaway goes here.]',
-        quoteAttribution: '[Attribution or Source]',
+        kicker: 'Key Takeaway',
+        title: 'Key Quote',
+        quoteText: 'Write a memorable takeaway or definition here.',
+        quoteAttribution: 'Source or Reference',
         quoteDark: true,
       };
     }
@@ -355,44 +375,105 @@ export default function SlideStudioView({
       return {
         id,
         layout,
-        kicker: '[Section Label]',
-        title: '[Comparison Title]',
-        comparisonLeft: { title: '[Option A]', items: ['[Point 1]', '[Point 2]'] },
-        comparisonRight: { title: '[Option B]', items: ['[Point 1]', '[Point 2]'] },
+        kicker: 'Comparison',
+        title: 'Side-by-Side Comparison',
+        comparisonLeft: { title: 'Option A', items: ['Point 1', 'Point 2'] },
+        comparisonRight: { title: 'Option B', items: ['Point 1', 'Point 2'] },
       };
     }
     if (layout === 'visual') {
       return {
         id,
         layout,
-        kicker: '[Section Label]',
-        title: '[Visual Slide Title]',
-        imageLabel: '[Full-Slide Visual]',
-        imageCaption: '[Optional Caption]',
+        kicker: 'Visual Diagram',
+        title: 'Full-Slide Diagram',
+        imageLabel: 'Upload diagram or map',
+        imageCaption: '',
       };
     }
     if (layout === 'closing') {
       return {
         id,
         layout,
-        kicker: '[Optional Kicker]',
-        title: '[Closing Text]',
-        subtitle: '[Presenter Name · Contact or Reference]',
+        kicker: '',
+        title: 'Thank You',
+        subtitle: 'Questions & Discussion',
         showAccentRule: true,
       };
     }
     return {
       id,
       layout,
-      kicker: layout === 'title' ? '[Section Label]' : '[Section Label]',
-      title: layout === 'section' ? '[Section Title]' : '[Slide Title]',
-      subtitle: '[Supporting Subtitle or Description]',
+      kicker: layout === 'title' ? deck.brandKit.instituteName : layout === 'section' ? 'Section' : deck.brandKit.subject,
+      title: layout === 'section' ? 'New Section' : layout === 'summary' ? 'Key Takeaways' : 'New Slide Title',
+      subtitle: layout === 'title' || layout === 'section' ? 'Supporting subtitle or description' : '',
       showAccentRule: layout === 'title' || layout === 'section',
       bullets:
         layout === 'concept' || layout === 'summary'
-          ? ['[Key point 1]', '[Key point 2]', '[Key point 3]']
+          ? ['Key point 1', 'Key point 2', 'Key point 3']
           : undefined,
     };
+  };
+
+  const switchSlideLayout = (idx: number, newLayout: SlideLayout) => {
+    const src = deck.slides[idx];
+    if (!src || src.layout === newLayout) return;
+    const template = createDefaultSlide(newLayout);
+    const patch: Partial<Slide> = { layout: newLayout };
+
+    if (newLayout === 'two-column' && !src.leftPanel) {
+      patch.leftPanel = template.leftPanel;
+      if (!src.rightHeading) patch.rightHeading = template.rightHeading;
+      if (!src.rightBody) patch.rightBody = template.rightBody;
+      if (!src.bullets?.length) patch.bullets = template.bullets;
+    } else if ((newLayout === 'card-grid-3' || newLayout === 'card-grid-4') && (!src.cards || src.cards.length === 0)) {
+      patch.cards = template.cards;
+    } else if (newLayout === 'card-grid-4' && src.cards && src.cards.length < 4) {
+      patch.cards = [...src.cards, ...(template.cards || []).slice(src.cards.length, 4)];
+    } else if (newLayout === 'table' && (!src.tableHeaders?.length || !src.tableRows?.length)) {
+      if (!src.tableHeaders?.length) patch.tableHeaders = template.tableHeaders;
+      if (!src.tableRows?.length) patch.tableRows = template.tableRows;
+      if (!src.tableHeaderTone) patch.tableHeaderTone = template.tableHeaderTone;
+    } else if (newLayout === 'chart' && !src.chartData?.series?.length) {
+      patch.chartData = template.chartData;
+    } else if (newLayout === 'timeline' && !src.timelineItems?.length) {
+      patch.timelineItems = template.timelineItems;
+    } else if (newLayout === 'kpi-grid' && !src.stats?.length) {
+      patch.stats = template.stats;
+    } else if (newLayout === 'process-flow' && !src.flowSteps?.length) {
+      patch.flowSteps = template.flowSteps;
+    } else if (newLayout === 'comparison' && (!src.comparisonLeft || !src.comparisonRight)) {
+      if (!src.comparisonLeft) patch.comparisonLeft = template.comparisonLeft;
+      if (!src.comparisonRight) patch.comparisonRight = template.comparisonRight;
+    } else if (newLayout === 'quote' && !src.quoteText) {
+      patch.quoteText = src.subtitle || template.quoteText;
+      if (!src.quoteAttribution) patch.quoteAttribution = template.quoteAttribution;
+    } else if (newLayout === 'formula' && !src.formula) {
+      patch.formula = template.formula;
+      if (!src.formulaCaption) patch.formulaCaption = template.formulaCaption;
+      if (!src.bullets?.length) patch.bullets = template.bullets;
+    } else if (newLayout === 'worked-example' && !src.steps?.length) {
+      patch.steps = template.steps;
+    } else if ((newLayout === 'concept' || newLayout === 'summary') && !src.bullets?.length) {
+      patch.bullets = template.bullets;
+    } else if ((newLayout === 'image-text' || newLayout === 'visual') && !src.imageLabel) {
+      patch.imageLabel = template.imageLabel;
+    } else if (
+      (newLayout === 'mcq' ||
+        newLayout === 'mcq-bilingual' ||
+        newLayout === 'mcq-bilingual-stacked') &&
+      !src.options?.length
+    ) {
+      patch.options = template.options;
+      if (!src.questionText) patch.questionText = template.questionText;
+      if (!src.correctAnswer) patch.correctAnswer = template.correctAnswer;
+      if (newLayout !== 'mcq' && !src.optionsHi?.length) {
+        patch.optionsHi = template.optionsHi;
+        if (!src.questionTextHi) patch.questionTextHi = template.questionTextHi;
+      }
+    }
+
+    updateSlide(idx, patch);
   };
 
   const addSlide = (layout: SlideLayout) => {
@@ -427,6 +508,9 @@ export default function SlideStudioView({
       chartData: src.chartData
         ? { ...src.chartData, series: src.chartData.series.map((pt) => ({ ...pt })) }
         : undefined,
+      timelineItems: src.timelineItems ? src.timelineItems.map((t) => ({ ...t })) : undefined,
+      stats: src.stats ? src.stats.map((st) => ({ ...st })) : undefined,
+      flowSteps: src.flowSteps ? src.flowSteps.map((fs) => ({ ...fs })) : undefined,
       leftPanel: src.leftPanel ? { ...src.leftPanel } : undefined,
       comparisonLeft: src.comparisonLeft
         ? { ...src.comparisonLeft, items: [...src.comparisonLeft.items] }
@@ -730,7 +814,7 @@ export default function SlideStudioView({
               </div>
             )}
 
-            <div className="flex-1 lg:overflow-y-auto p-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-1 gap-2.5">
+            <div className="flex-1 min-h-0 lg:overflow-y-auto p-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 auto-rows-max lg:flex lg:flex-col gap-2.5">
               {indexedSlides.length === 0 ? (
                 <p className="col-span-full text-[11px] text-[#64748B] text-center py-6">
                   No slides match &ldquo;{slideQuery}&rdquo;.
@@ -746,23 +830,27 @@ export default function SlideStudioView({
                         setSelectedIndex(idx);
                         setMobileTab('stage');
                       }}
-                      className={`w-full text-left rounded-lg border overflow-hidden transition-all ${
+                      className={`w-full shrink-0 text-left rounded-lg border overflow-hidden bg-white transition-all ${
                         active
-                          ? 'border-[#1E40AF] ring-2 ring-[#1E40AF]/20'
+                          ? 'border-[#1E40AF] ring-2 ring-[#1E40AF]/20 shadow-xs'
                           : 'border-[#E2E5EB] hover:border-[#CBD5E1]'
                       }`}
                     >
-                      <SlideCanvas
-                        slide={slide}
-                        slideNumber={idx + 1}
-                        totalSlides={deck.slides.length}
-                        brandKit={deck.brandKit}
-                        showAnswer={showAnswers}
-                        compact
-                      />
-                      <div className="px-2 py-1 bg-white border-t border-[#ECEFF4] flex items-center justify-between gap-1 text-[10px] text-[#525B6C]">
+                      <div className="relative w-full aspect-[16/9] shrink-0 overflow-hidden bg-[#F8FAFC]">
+                        <div className="absolute inset-0">
+                          <SlideCanvas
+                            slide={slide}
+                            slideNumber={idx + 1}
+                            totalSlides={deck.slides.length}
+                            brandKit={deck.brandKit}
+                            showAnswer={showAnswers}
+                            compact
+                          />
+                        </div>
+                      </div>
+                      <div className="px-2 py-1.5 bg-white border-t border-[#ECEFF4] flex items-center justify-between gap-1 text-[10px] text-[#525B6C]">
                         <span className="truncate font-medium">
-                          <span className="font-mono tabular-nums mr-1">{idx + 1}.</span>
+                          <span className="font-mono tabular-nums mr-1 text-[#94A3B8]">{idx + 1}.</span>
                           {slide.title}
                         </span>
                       </div>
@@ -869,16 +957,20 @@ export default function SlideStudioView({
                           : 'border-[#E2E5EB]'
                       }`}
                     >
-                      <SlideCanvas
-                        slide={s}
-                        slideNumber={idx + 1}
-                        totalSlides={deck.slides.length}
-                        brandKit={deck.brandKit}
-                        showAnswer={showAnswers}
-                        compact
-                      />
-                      <div className="px-1.5 py-0.5 border-t border-[#ECEFF4] text-[10px] truncate text-[#525B6C]">
-                        <span className="font-mono mr-1">{idx + 1}.</span>
+                      <div className="relative w-full aspect-[16/9] shrink-0 overflow-hidden bg-[#F8FAFC]">
+                        <div className="absolute inset-0">
+                          <SlideCanvas
+                            slide={s}
+                            slideNumber={idx + 1}
+                            totalSlides={deck.slides.length}
+                            brandKit={deck.brandKit}
+                            showAnswer={showAnswers}
+                            compact
+                          />
+                        </div>
+                      </div>
+                      <div className="px-1.5 py-1 border-t border-[#ECEFF4] text-[10px] truncate text-[#525B6C]">
+                        <span className="font-mono mr-1 text-[#94A3B8]">{idx + 1}.</span>
                         {s.title}
                       </div>
                     </button>
@@ -913,7 +1005,7 @@ export default function SlideStudioView({
                 <label className="block font-medium text-[#525B6C] mb-1">Layout</label>
                 <select
                   value={currentSlide.layout}
-                  onChange={(e) => updateSlide(safeIndex, { layout: e.target.value as SlideLayout })}
+                  onChange={(e) => switchSlideLayout(safeIndex, e.target.value as SlideLayout)}
                   className="w-full rounded-lg border border-[#D4DAE3] bg-white px-3 py-2 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF]"
                 >
                   {LAYOUT_OPTIONS.map((opt) => (
@@ -930,6 +1022,7 @@ export default function SlideStudioView({
                   type="text"
                   value={currentSlide.kicker || ''}
                   onChange={(e) => updateSlide(safeIndex, { kicker: e.target.value })}
+                  placeholder="Optional section label"
                   className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF]"
                 />
               </div>
@@ -1305,8 +1398,8 @@ export default function SlideStudioView({
                               }}
                               className="col-span-2 rounded border border-[#D4DAE3] bg-white px-2 py-1 text-[11px]"
                             >
-                              <option value="primary">Terracotta accent</option>
-                              <option value="secondary">Teal accent</option>
+                              <option value="primary">Primary accent</option>
+                              <option value="secondary">Secondary accent</option>
                             </select>
                           </div>
                           <input
@@ -1348,8 +1441,8 @@ export default function SlideStudioView({
                             onChange={(e) =>
                               updateSlide(safeIndex, {
                                 leftPanel: {
-                                  eyebrow: currentSlide.leftPanel?.eyebrow || '[Highlight]',
-                                  title: currentSlide.leftPanel?.title || '[Feature Title]',
+                                  eyebrow: currentSlide.leftPanel?.eyebrow || '',
+                                  title: currentSlide.leftPanel?.title || '',
                                   body: currentSlide.leftPanel?.body || '',
                                   variant: e.target.value as 'dark' | 'soft' | 'white',
                                 },
@@ -1357,7 +1450,7 @@ export default function SlideStudioView({
                             }
                             className="rounded border border-[#D4DAE3] bg-white px-2 py-0.5 text-[11px]"
                           >
-                            <option value="dark">Espresso</option>
+                            <option value="dark">Dark</option>
                             <option value="soft">Soft gray</option>
                             <option value="white">White</option>
                           </select>
@@ -1395,7 +1488,7 @@ export default function SlideStudioView({
                           className="w-full rounded border border-[#D4DAE3] bg-white px-2 py-1 text-xs font-medium"
                         />
                         <textarea
-                          rows={2}
+                          rows={4}
                           value={currentSlide.leftPanel?.body || ''}
                           onChange={(e) =>
                             updateSlide(safeIndex, {
@@ -1408,7 +1501,7 @@ export default function SlideStudioView({
                             })
                           }
                           placeholder="Panel description"
-                          className="w-full rounded border border-[#D4DAE3] bg-white px-2 py-1 text-xs"
+                          className="w-full rounded border border-[#D4DAE3] bg-white px-2 py-1.5 text-xs leading-relaxed"
                         />
                       </div>
 
@@ -1431,10 +1524,10 @@ export default function SlideStudioView({
                           Right body
                         </label>
                         <textarea
-                          rows={2}
+                          rows={3}
                           value={currentSlide.rightBody || ''}
                           onChange={(e) => updateSlide(safeIndex, { rightBody: e.target.value })}
-                          className="w-full rounded-lg border border-[#D4DAE3] px-3 py-1.5 text-xs"
+                          className="w-full rounded-lg border border-[#D4DAE3] px-3 py-1.5 text-xs leading-relaxed"
                         />
                       </div>
 
@@ -1471,8 +1564,8 @@ export default function SlideStudioView({
                           }
                           className="w-full rounded-lg border border-[#D4DAE3] bg-white px-3 py-1.5 text-xs"
                         >
-                          <option value="secondary">Teal (#28766C)</option>
-                          <option value="primary">Terracotta (#B94D2E)</option>
+                          <option value="secondary">Secondary color</option>
+                          <option value="primary">Primary color</option>
                         </select>
                       </div>
                       <div>
@@ -1761,7 +1854,7 @@ export default function SlideStudioView({
                           onChange={(e) => updateSlide(safeIndex, { quoteDark: e.target.checked })}
                           className="rounded border-[#CBD5E1] text-[#1E40AF]"
                         />
-                        Use dark Espresso background
+                        Use dark background
                       </label>
                     </div>
                   )}
@@ -1930,7 +2023,7 @@ export default function SlideStudioView({
                       }
                       className="rounded border-[#CBD5E1] text-[#1E40AF]"
                     />
-                    Show short Terracotta accent rule
+                    Show short accent rule
                   </label>
 
                   <div>

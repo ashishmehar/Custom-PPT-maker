@@ -130,6 +130,7 @@ function SlideChartView({
   border,
   surface,
   compact,
+  fontScale = 1.1,
 }: {
   chart: ChartData;
   primary: string;
@@ -140,7 +141,9 @@ function SlideChartView({
   border: string;
   surface: string;
   compact?: boolean;
+  fontScale?: number;
 }) {
+  const fs = (px: number) => (compact ? undefined : `${Math.round(px * fontScale * 10) / 10}px`);
   const paletteColors = [primary, accent, '#D97706', '#4F46E5', secondary, '#0E7490', '#9333EA'];
   const series = chart.series.slice(0, 8);
   const maxVal = Math.max(1, ...series.map((d) => Math.max(0, d.value)));
@@ -218,7 +221,11 @@ function SlideChartView({
         {!compact && (
           <div className="space-y-2.5 min-w-[200px]">
             {slices.map((sl, i) => (
-              <div key={i} className="flex items-center justify-between gap-4 text-xs md:text-sm">
+              <div
+                key={i}
+                className="flex items-center justify-between gap-4"
+                style={{ fontSize: fs(13) }}
+              >
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="h-3 w-3 rounded-sm shrink-0" style={{ backgroundColor: sl.color }} />
                   <span className="truncate" style={{ color: text }}>
@@ -251,8 +258,8 @@ function SlideChartView({
           return (
             <div key={idx} className="grid grid-cols-12 items-center gap-3">
               <div
-                className={`col-span-4 truncate font-medium ${compact ? 'text-[5px]' : 'text-xs md:text-sm'}`}
-                style={{ color: text }}
+                className={`col-span-4 truncate font-medium ${compact ? 'text-[5px]' : ''}`}
+                style={{ color: text, fontSize: fs(13) }}
               >
                 {item.label}
               </div>
@@ -260,8 +267,8 @@ function SlideChartView({
                 <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: color }} />
               </div>
               <div
-                className={`col-span-2 text-right font-mono font-semibold tabular-nums ${compact ? 'text-[5px]' : 'text-xs md:text-sm'}`}
-                style={{ color: text }}
+                className={`col-span-2 text-right font-mono font-semibold tabular-nums ${compact ? 'text-[5px]' : ''}`}
+                style={{ color: text, fontSize: fs(13) }}
               >
                 {item.value}
                 {unit}
@@ -356,7 +363,10 @@ function SlideChartView({
         return (
           <div key={idx} className="flex-1 h-full flex flex-col items-center justify-end min-w-0">
             {!compact && (
-              <span className="text-xs font-mono font-semibold tabular-nums mb-1.5" style={{ color: text }}>
+              <span
+                className="font-mono font-semibold tabular-nums mb-1.5"
+                style={{ color: text, fontSize: fs(12) }}
+              >
                 {item.value}
                 {unit}
               </span>
@@ -369,8 +379,8 @@ function SlideChartView({
             </div>
             {!compact && (
               <span
-                className="mt-2.5 text-[11px] font-medium truncate max-w-full text-center"
-                style={{ color: muted }}
+                className="mt-2.5 font-medium truncate max-w-full text-center"
+                style={{ color: muted, fontSize: fs(11) }}
               >
                 {item.label}
               </span>
@@ -457,9 +467,9 @@ export default function SlideCanvas({
               )}
               <div
                 className={`font-semibold tracking-wide ${
-                  compact ? 'text-[6px]' : 'text-xs md:text-sm'
+                  compact ? 'text-[6px]' : ''
                 }`}
-                style={{ color: theme.slideAccent }}
+                style={{ color: theme.slideAccent, fontSize: fs(13) }}
               >
                 {slide.kicker || `${instituteName} · ${classLabel}`}
               </div>
@@ -490,7 +500,7 @@ export default function SlideCanvas({
               style={{ backgroundColor: theme.slideAccent }}
             />
             {!compact && (
-              <div className="mt-4 text-xs md:text-sm" style={{ color: theme.textMuted }}>
+              <div className="mt-4" style={{ color: theme.textMuted, fontSize: fs(13) }}>
                 {subject}
                 <span className="mx-2 opacity-60">·</span>
                 {instructorName || instituteName}
@@ -510,19 +520,20 @@ export default function SlideCanvas({
             )}
             <div
               className={
-                compact ? 'text-[5.5px] font-semibold mb-1' : 'text-xs md:text-sm font-semibold mb-3'
+                compact ? 'text-[5.5px] font-semibold mb-1' : 'font-semibold mb-3'
               }
-              style={{ color: theme.slideAccent }}
+              style={{ color: theme.slideAccent, fontSize: fs(13) }}
             >
               {slide.kicker || 'Section'}
             </div>
             <h2
               className={`font-bold ${
-                compact ? 'text-[10px]' : 'text-3xl md:text-[44px] max-w-3xl leading-tight'
+                compact ? 'text-[10px]' : 'max-w-3xl leading-tight'
               }`}
               style={{
                 color: theme.text,
                 fontFamily: theme.displayFont,
+                fontSize: fs(40),
                 textWrap: 'balance',
               }}
             >
@@ -530,8 +541,8 @@ export default function SlideCanvas({
             </h2>
             {slide.subtitle && (
               <p
-                className={compact ? 'text-[6px] mt-1 max-w-[85%]' : 'text-base md:text-lg mt-4 max-w-xl'}
-                style={{ color: theme.textMuted }}
+                className={compact ? 'text-[6px] mt-1 max-w-[85%]' : 'mt-4 max-w-xl leading-snug'}
+                style={{ color: theme.textMuted, fontSize: fs(17) }}
               >
                 {slide.subtitle}
               </p>
@@ -548,11 +559,12 @@ export default function SlideCanvas({
             />
             <h2
               className={`font-bold ${
-                compact ? 'text-[11px]' : 'text-3xl md:text-[46px] leading-tight'
+                compact ? 'text-[11px]' : 'leading-tight'
               }`}
               style={{
                 color: theme.text,
                 fontFamily: theme.displayFont,
+                fontSize: fs(42),
                 textWrap: 'balance',
               }}
             >
@@ -560,8 +572,8 @@ export default function SlideCanvas({
             </h2>
             {slide.subtitle && (
               <p
-                className={compact ? 'text-[6px] mt-1 max-w-[85%]' : 'text-sm md:text-lg mt-4 max-w-xl'}
-                style={{ color: theme.textMuted }}
+                className={compact ? 'text-[6px] mt-1 max-w-[85%]' : 'mt-4 max-w-xl leading-snug'}
+                style={{ color: theme.textMuted, fontSize: fs(17) }}
               >
                 {slide.subtitle}
               </p>
@@ -573,8 +585,9 @@ export default function SlideCanvas({
         {slide.layout === 'two-column' && (
           <div className="flex flex-col h-full justify-between">
             <SlideHeader
-              kicker={slide.kicker || '[Section Label]'}
+              kicker={slide.kicker || undefined}
               title={slide.title}
+              subtitle={slide.subtitle}
               accentColor={theme.slideAccent}
               textColor={theme.text}
               mutedColor={theme.textMuted}
@@ -583,17 +596,18 @@ export default function SlideCanvas({
               instituteName={instituteName}
               showAccentRule={slide.showAccentRule}
               compact={compact}
+              fontScale={fontScale}
             />
 
             <div
-              className={`grid grid-cols-12 items-stretch flex-1 ${
-                compact ? 'gap-1.5 mt-1.5' : 'gap-6 mt-5 mb-1'
+              className={`grid grid-cols-12 items-stretch flex-1 min-h-0 ${
+                compact ? 'gap-1.5 mt-1.5' : 'gap-6 mt-4 mb-1'
               }`}
             >
               {/* Left 5-col feature panel */}
               <div
-                className={`col-span-5 flex flex-col justify-center ${
-                  compact ? 'rounded p-1.5' : 'rounded-2xl p-6 md:p-7'
+                className={`col-span-5 flex flex-col justify-center overflow-hidden ${
+                  compact ? 'rounded p-1.5' : 'rounded-2xl p-6'
                 }`}
                 style={{
                   backgroundColor:
@@ -615,49 +629,59 @@ export default function SlideCanvas({
                 {slide.leftPanel?.eyebrow && (
                   <div
                     className={
-                      compact ? 'text-[5px] font-semibold mb-0.5' : 'text-xs font-semibold mb-2'
+                      compact ? 'text-[5px] font-semibold mb-0.5' : 'font-semibold mb-2'
                     }
                     style={{
                       color:
                         slide.leftPanel?.variant === 'dark' || !slide.leftPanel?.variant
                           ? palette.bookendAccent || theme.slideAccent
                           : theme.slideAccent,
+                      fontSize: fs(12),
                     }}
                   >
                     {slide.leftPanel.eyebrow}
                   </div>
                 )}
-                <div
-                  className={
-                    compact ? 'text-[7px] font-bold leading-tight' : 'text-lg md:text-2xl font-bold leading-snug'
-                  }
-                  style={{ fontFamily: theme.displayFont }}
-                >
-                  {slide.leftPanel?.title || '[Key Point Title]'}
-                </div>
+                {slide.leftPanel?.title && (
+                  <div
+                    className={
+                      compact ? 'text-[7px] font-bold leading-tight' : 'font-bold leading-snug'
+                    }
+                    style={{ fontFamily: theme.displayFont, fontSize: fs(21) }}
+                  >
+                    {slide.leftPanel.title}
+                  </div>
+                )}
                 {!compact && slide.leftPanel?.body && (
-                  <p className="mt-3 text-xs md:text-sm leading-relaxed opacity-90">
+                  <p
+                    className="mt-3 leading-relaxed opacity-90 whitespace-pre-line"
+                    style={{ fontSize: fs(13.5) }}
+                  >
                     {slide.leftPanel.body}
                   </p>
                 )}
               </div>
 
               {/* Right 7-col content column */}
-              <div className="col-span-7 flex flex-col justify-center min-w-0">
+              <div className="col-span-7 flex flex-col justify-center min-w-0 overflow-hidden">
                 {slide.rightHeading && (
                   <h4
                     className={
-                      compact ? 'text-[6.5px] font-bold mb-0.5' : 'text-base md:text-xl font-bold mb-2'
+                      compact ? 'text-[6.5px] font-bold mb-0.5' : 'font-bold mb-2 leading-snug'
                     }
-                    style={{ color: theme.slideAccent, fontFamily: theme.displayFont }}
+                    style={{
+                      color: theme.slideAccent,
+                      fontFamily: theme.displayFont,
+                      fontSize: fs(18.5),
+                    }}
                   >
                     {slide.rightHeading}
                   </h4>
                 )}
                 {slide.rightBody && !compact && (
                   <p
-                    className="text-xs md:text-sm leading-relaxed mb-3.5"
-                    style={{ color: theme.text }}
+                    className="leading-relaxed mb-3.5 whitespace-pre-line"
+                    style={{ color: theme.text, fontSize: fs(14) }}
                   >
                     {slide.rightBody}
                   </p>
@@ -667,9 +691,9 @@ export default function SlideCanvas({
                     <li
                       key={i}
                       className={`flex items-start ${
-                        compact ? 'gap-1 text-[5.5px]' : 'gap-2.5 text-xs md:text-[15px]'
+                        compact ? 'gap-1 text-[5.5px]' : 'gap-2.5'
                       }`}
-                      style={{ color: theme.text }}
+                      style={{ color: theme.text, fontSize: fs(14) }}
                     >
                       <span
                         className={`rounded-full shrink-0 ${
@@ -690,8 +714,9 @@ export default function SlideCanvas({
         {slide.layout === 'card-grid-3' && (
           <div className="flex flex-col h-full justify-between">
             <SlideHeader
-              kicker={slide.kicker || '[Section Label]'}
+              kicker={slide.kicker || undefined}
               title={slide.title}
+              subtitle={slide.subtitle}
               accentColor={theme.slideAccent}
               textColor={theme.text}
               mutedColor={theme.textMuted}
@@ -700,6 +725,7 @@ export default function SlideCanvas({
               instituteName={instituteName}
               showAccentRule={slide.showAccentRule}
               compact={compact}
+              fontScale={fontScale}
             />
             <div
               className={`grid grid-cols-3 items-stretch my-auto ${
@@ -723,24 +749,28 @@ export default function SlideCanvas({
                   >
                     <div
                       className={`font-mono font-semibold tabular-nums ${
-                        compact ? 'text-[5.5px] mb-0.5' : 'text-xs mb-3'
+                        compact ? 'text-[5.5px] mb-0.5' : 'mb-3'
                       }`}
-                      style={{ color: cardAccent }}
+                      style={{ color: cardAccent, fontSize: fs(12) }}
                     >
                       {card.marker || `0${i + 1}`}
                     </div>
                     <div
                       className={`font-bold leading-snug ${
-                        compact ? 'text-[6.5px] truncate' : 'text-base md:text-xl mb-2'
+                        compact ? 'text-[6.5px] truncate' : 'mb-2'
                       }`}
-                      style={{ color: theme.text, fontFamily: theme.displayFont }}
+                      style={{
+                        color: theme.text,
+                        fontFamily: theme.displayFont,
+                        fontSize: fs(17.5),
+                      }}
                     >
                       {card.title}
                     </div>
                     {!compact && (
                       <p
-                        className="text-xs md:text-sm leading-relaxed"
-                        style={{ color: theme.textMuted }}
+                        className="leading-relaxed"
+                        style={{ color: theme.textMuted, fontSize: fs(13) }}
                       >
                         {card.body}
                       </p>
@@ -756,8 +786,9 @@ export default function SlideCanvas({
         {slide.layout === 'card-grid-4' && (
           <div className="flex flex-col h-full justify-between">
             <SlideHeader
-              kicker={slide.kicker || '[Section Label]'}
+              kicker={slide.kicker || undefined}
               title={slide.title}
+              subtitle={slide.subtitle}
               accentColor={theme.slideAccent}
               textColor={theme.text}
               mutedColor={theme.textMuted}
@@ -766,10 +797,11 @@ export default function SlideCanvas({
               instituteName={instituteName}
               showAccentRule={slide.showAccentRule}
               compact={compact}
+              fontScale={fontScale}
             />
             <div
               className={`grid grid-cols-2 items-stretch my-auto ${
-                compact ? 'gap-1 pt-1' : 'gap-4 md:gap-5 pt-4 pb-1'
+                compact ? 'gap-1 pt-1' : 'gap-4 pt-4 pb-1'
               }`}
             >
               {(slide.cards || []).slice(0, 4).map((card, i) => {
@@ -789,11 +821,12 @@ export default function SlideCanvas({
                   >
                     <div
                       className={`shrink-0 rounded-full flex items-center justify-center font-semibold font-mono ${
-                        compact ? 'h-3 w-3 text-[5px]' : 'h-10 w-10 text-xs'
+                        compact ? 'h-3 w-3 text-[5px]' : 'h-10 w-10'
                       }`}
                       style={{
                         backgroundColor: cardAccent,
                         color: '#F8F5EF',
+                        fontSize: fs(12),
                       }}
                     >
                       {card.marker || `0${i + 1}`}
@@ -801,16 +834,20 @@ export default function SlideCanvas({
                     <div className="min-w-0">
                       <div
                         className={`font-bold leading-snug ${
-                          compact ? 'text-[6.5px] truncate' : 'text-base md:text-lg mb-1'
+                          compact ? 'text-[6.5px] truncate' : 'mb-1'
                         }`}
-                        style={{ color: theme.text, fontFamily: theme.displayFont }}
+                        style={{
+                          color: theme.text,
+                          fontFamily: theme.displayFont,
+                          fontSize: fs(16.5),
+                        }}
                       >
                         {card.title}
                       </div>
                       {!compact && (
                         <p
-                          className="text-xs md:text-sm leading-snug"
-                          style={{ color: theme.textMuted }}
+                          className="leading-snug"
+                          style={{ color: theme.textMuted, fontSize: fs(13) }}
                         >
                           {card.body}
                         </p>
@@ -827,8 +864,9 @@ export default function SlideCanvas({
         {slide.layout === 'table' && (
           <div className="flex flex-col h-full justify-between">
             <SlideHeader
-              kicker={slide.kicker || '[Section Label]'}
+              kicker={slide.kicker || undefined}
               title={slide.title}
+              subtitle={slide.subtitle}
               accentColor={theme.slideAccent}
               textColor={theme.text}
               mutedColor={theme.textMuted}
@@ -837,6 +875,7 @@ export default function SlideCanvas({
               instituteName={instituteName}
               showAccentRule={slide.showAccentRule}
               compact={compact}
+              fontScale={fontScale}
             />
 
             <div className={`w-full my-auto ${compact ? 'pt-1' : 'pt-4'}`}>
@@ -859,8 +898,9 @@ export default function SlideCanvas({
                           className={
                             compact
                               ? 'px-1.5 py-0.5 text-[5.5px] font-semibold'
-                              : 'px-5 py-3 text-xs md:text-sm font-semibold'
+                              : 'px-5 py-3 font-semibold'
                           }
+                          style={{ fontSize: fs(13) }}
                         >
                           {hdr}
                         </th>
@@ -882,10 +922,11 @@ export default function SlideCanvas({
                             className={
                               compact
                                 ? 'px-1.5 py-0.5 text-[5px] truncate'
-                                : `px-5 py-3 text-xs md:text-sm ${cIdx === 0 ? 'font-semibold' : ''}`
+                                : `px-5 py-2.5 leading-snug ${cIdx === 0 ? 'font-semibold' : ''}`
                             }
                             style={{
                               color: cIdx === 0 && !compact ? palette.primary : theme.text,
+                              fontSize: fs(12.8),
                             }}
                           >
                             {cell}
@@ -898,8 +939,8 @@ export default function SlideCanvas({
               </div>
               {slide.tableNote && !compact && (
                 <p
-                  className="mt-3 text-xs font-medium"
-                  style={{ color: palette.primary }}
+                  className="mt-3 font-medium"
+                  style={{ color: palette.primary, fontSize: fs(12) }}
                 >
                   {slide.tableNote}
                 </p>
@@ -923,6 +964,7 @@ export default function SlideCanvas({
               instituteName={instituteName}
               showAccentRule={slide.showAccentRule}
               compact={compact}
+              fontScale={fontScale}
             />
             <div className={`w-full my-auto ${compact ? 'pt-1' : 'pt-4'}`}>
               <SlideChartView
@@ -944,9 +986,10 @@ export default function SlideCanvas({
                 border={theme.surfaceBorder}
                 surface={theme.surface}
                 compact={compact}
+                fontScale={fontScale}
               />
               {slide.chartData?.sourceNote && !compact && (
-                <p className="mt-2.5 text-xs" style={{ color: theme.textMuted }}>
+                <p className="mt-2.5" style={{ color: theme.textMuted, fontSize: fs(11.5) }}>
                   {slide.chartData.sourceNote}
                 </p>
               )}
@@ -1042,11 +1085,12 @@ export default function SlideCanvas({
               </div>
               {slide.callout && !compact && (
                 <div
-                  className="px-4 py-2 rounded-xl border text-xs md:text-sm font-medium shrink-0"
+                  className="px-4 py-2 rounded-xl border font-medium shrink-0"
                   style={{
                     backgroundColor: theme.calloutBg,
                     borderColor: theme.calloutBorder,
                     color: theme.calloutText,
+                    fontSize: fs(13),
                   }}
                 >
                   {slide.callout}
@@ -1133,11 +1177,12 @@ export default function SlideCanvas({
               </div>
               {slide.callout && !compact && (
                 <div
-                  className="px-4 py-2 rounded-xl border text-xs md:text-sm font-medium shrink-0"
+                  className="px-4 py-2 rounded-xl border font-medium shrink-0"
                   style={{
                     backgroundColor: theme.calloutBg,
                     borderColor: theme.calloutBorder,
                     color: theme.calloutText,
+                    fontSize: fs(13),
                   }}
                 >
                   {slide.callout}
@@ -1221,11 +1266,12 @@ export default function SlideCanvas({
               </div>
               {slide.callout && !compact && (
                 <div
-                  className="px-4 py-2 rounded-xl border text-xs md:text-sm font-medium shrink-0"
+                  className="px-4 py-2 rounded-xl border font-medium shrink-0"
                   style={{
                     backgroundColor: theme.calloutBg,
                     borderColor: theme.calloutBorder,
                     color: theme.calloutText,
+                    fontSize: fs(13),
                   }}
                 >
                   {slide.callout}
@@ -1239,8 +1285,9 @@ export default function SlideCanvas({
         {slide.layout === 'image-text' && (
           <div className="flex flex-col h-full justify-between">
             <SlideHeader
-              kicker={slide.kicker || '[Section Label]'}
+              kicker={slide.kicker || undefined}
               title={slide.title}
+              subtitle={slide.subtitle}
               accentColor={theme.slideAccent}
               textColor={theme.text}
               mutedColor={theme.textMuted}
@@ -1249,6 +1296,7 @@ export default function SlideCanvas({
               instituteName={instituteName}
               showAccentRule={slide.showAccentRule}
               compact={compact}
+              fontScale={fontScale}
             />
 
             <div
@@ -1279,16 +1327,16 @@ export default function SlideCanvas({
                         style={{ color: theme.textMuted }}
                       />
                       <span
-                        className={compact ? 'text-[5px] font-medium' : 'text-xs font-medium'}
-                        style={{ color: theme.textMuted }}
+                        className={compact ? 'text-[5px] font-medium' : 'font-medium'}
+                        style={{ color: theme.textMuted, fontSize: fs(12) }}
                       >
-                        {slide.imageLabel || '[Image]'}
+                        {slide.imageLabel || 'Visual placeholder'}
                       </span>
                     </>
                   )}
                 </div>
                 {slide.imageCaption && !compact && (
-                  <p className="mt-2 text-[11px]" style={{ color: theme.textMuted }}>
+                  <p className="mt-2" style={{ color: theme.textMuted, fontSize: fs(11) }}>
                     {slide.imageCaption}
                   </p>
                 )}
@@ -1298,17 +1346,21 @@ export default function SlideCanvas({
                 {slide.rightHeading && (
                   <h4
                     className={
-                      compact ? 'text-[6.5px] font-bold mb-0.5' : 'text-lg md:text-2xl font-bold mb-2'
+                      compact ? 'text-[6.5px] font-bold mb-0.5' : 'font-bold mb-2 leading-snug'
                     }
-                    style={{ color: theme.text, fontFamily: theme.displayFont }}
+                    style={{
+                      color: theme.text,
+                      fontFamily: theme.displayFont,
+                      fontSize: fs(19.5),
+                    }}
                   >
                     {slide.rightHeading}
                   </h4>
                 )}
                 {slide.rightBody && !compact && (
                   <p
-                    className="text-xs md:text-sm leading-relaxed mb-3.5"
-                    style={{ color: theme.textMuted }}
+                    className="leading-relaxed mb-3.5"
+                    style={{ color: theme.textMuted, fontSize: fs(13.5) }}
                   >
                     {slide.rightBody}
                   </p>
@@ -1318,9 +1370,9 @@ export default function SlideCanvas({
                     <li
                       key={i}
                       className={`flex items-start ${
-                        compact ? 'gap-1 text-[5.5px]' : 'gap-2.5 text-xs md:text-sm'
+                        compact ? 'gap-1 text-[5.5px]' : 'gap-2.5'
                       }`}
-                      style={{ color: theme.text }}
+                      style={{ color: theme.text, fontSize: fs(13.5) }}
                     >
                       <span
                         className={`rounded-full shrink-0 ${
@@ -1350,11 +1402,12 @@ export default function SlideCanvas({
             </div>
             <blockquote
               className={`font-bold leading-snug ${
-                compact ? 'text-[8px] line-clamp-3' : 'text-xl md:text-3xl leading-[1.35]'
+                compact ? 'text-[8px] line-clamp-3' : 'leading-[1.35]'
               }`}
               style={{
                 color: theme.text,
                 fontFamily: theme.displayFont,
+                fontSize: fs(26),
                 textWrap: 'balance',
               }}
             >
@@ -1366,8 +1419,8 @@ export default function SlideCanvas({
             />
             {slide.quoteAttribution && (
               <div
-                className={compact ? 'text-[5.5px]' : 'text-xs md:text-sm font-medium'}
-                style={{ color: theme.textMuted }}
+                className={compact ? 'text-[5.5px]' : 'font-medium'}
+                style={{ color: theme.textMuted, fontSize: fs(13.5) }}
               >
                 {slide.quoteAttribution}
               </div>
@@ -1379,8 +1432,9 @@ export default function SlideCanvas({
         {slide.layout === 'comparison' && (
           <div className="flex flex-col h-full justify-between">
             <SlideHeader
-              kicker={slide.kicker || '[Section Label]'}
+              kicker={slide.kicker || undefined}
               title={slide.title}
+              subtitle={slide.subtitle}
               accentColor={theme.slideAccent}
               textColor={theme.text}
               mutedColor={theme.textMuted}
@@ -1389,6 +1443,7 @@ export default function SlideCanvas({
               instituteName={instituteName}
               showAccentRule={slide.showAccentRule}
               compact={compact}
+              fontScale={fontScale}
             />
 
             <div
@@ -1414,20 +1469,20 @@ export default function SlideCanvas({
                 >
                   <div
                     className={`font-bold ${
-                      compact ? 'text-[6.5px] mb-1 truncate' : 'text-lg md:text-xl mb-4'
+                      compact ? 'text-[6.5px] mb-1 truncate' : 'mb-4 leading-snug'
                     }`}
-                    style={{ color, fontFamily: theme.displayFont }}
+                    style={{ color, fontFamily: theme.displayFont, fontSize: fs(19) }}
                   >
-                    {side?.title || `[Category ${sIdx === 0 ? 'A' : 'B'}]`}
+                    {side?.title || `Column ${sIdx === 0 ? 'A' : 'B'}`}
                   </div>
                   <ul className={compact ? 'space-y-0.5' : 'space-y-2.5'}>
                     {(side?.items || []).slice(0, compact ? 3 : 5).map((item, iIdx) => (
                       <li
                         key={iIdx}
                         className={`flex items-start ${
-                          compact ? 'gap-1 text-[5.3px]' : 'gap-2.5 text-xs md:text-[15px]'
+                          compact ? 'gap-1 text-[5.3px]' : 'gap-2.5'
                         }`}
-                        style={{ color: theme.text }}
+                        style={{ color: theme.text, fontSize: fs(14) }}
                       >
                         <span
                           className={`rounded-full shrink-0 ${
@@ -1449,8 +1504,9 @@ export default function SlideCanvas({
         {slide.layout === 'visual' && (
           <div className="flex flex-col h-full justify-between">
             <SlideHeader
-              kicker={slide.kicker || '[Section Label]'}
+              kicker={slide.kicker || undefined}
               title={slide.title}
+              subtitle={slide.subtitle}
               accentColor={theme.slideAccent}
               textColor={theme.text}
               mutedColor={theme.textMuted}
@@ -1459,6 +1515,7 @@ export default function SlideCanvas({
               instituteName={instituteName}
               showAccentRule={slide.showAccentRule}
               compact={compact}
+              fontScale={fontScale}
             />
             <div className={`flex-1 flex flex-col justify-center ${compact ? 'mt-1' : 'mt-4'}`}>
               <div
@@ -1483,18 +1540,18 @@ export default function SlideCanvas({
                       style={{ color: theme.textMuted }}
                     />
                     <span
-                      className={compact ? 'text-[5.5px] font-medium' : 'text-sm font-medium'}
-                      style={{ color: theme.textMuted }}
+                      className={compact ? 'text-[5.5px] font-medium' : 'font-medium'}
+                      style={{ color: theme.textMuted, fontSize: fs(13) }}
                     >
-                      {slide.imageLabel || '[Image / Diagram / Map]'}
+                      {slide.imageLabel || 'Upload diagram or map'}
                     </span>
                   </>
                 )}
               </div>
               {slide.imageCaption && !compact && (
                 <p
-                  className="mt-2.5 text-xs text-center"
-                  style={{ color: theme.textMuted }}
+                  className="mt-2.5 text-center"
+                  style={{ color: theme.textMuted, fontSize: fs(11.5) }}
                 >
                   {slide.imageCaption}
                 </p>
@@ -1510,9 +1567,9 @@ export default function SlideCanvas({
               <div className="min-w-0">
                 <div
                   className={`font-semibold tabular-nums ${
-                    compact ? 'text-[5.5px] mb-0.5' : 'text-xs mb-1'
+                    compact ? 'text-[5.5px] mb-0.5' : 'mb-1'
                   }`}
-                  style={{ color: theme.slideAccent }}
+                  style={{ color: theme.slideAccent, fontSize: fs(12) }}
                 >
                   Q{slide.questionNumber ?? slideNumber}
                   {slide.examTag && (
@@ -1532,9 +1589,13 @@ export default function SlideCanvas({
                   className={`font-bold ${
                     compact
                       ? 'text-[8.5px] truncate'
-                      : 'text-lg md:text-2xl leading-tight line-clamp-2 break-words'
+                      : 'leading-tight line-clamp-2 break-words'
                   }`}
-                  style={{ color: theme.text, fontFamily: theme.displayFont }}
+                  style={{
+                    color: theme.text,
+                    fontFamily: theme.displayFont,
+                    fontSize: fs(21),
+                  }}
                 >
                   {slide.title}
                 </h3>
@@ -1665,9 +1726,9 @@ export default function SlideCanvas({
               <div className="min-w-0">
                 <div
                   className={`font-semibold tabular-nums ${
-                    compact ? 'text-[5.5px] mb-0.5' : 'text-xs mb-0.5'
+                    compact ? 'text-[5.5px] mb-0.5' : 'mb-0.5'
                   }`}
-                  style={{ color: theme.slideAccent }}
+                  style={{ color: theme.slideAccent, fontSize: fs(11.5) }}
                 >
                   Q{slide.questionNumber ?? slideNumber}
                   <span className="mx-1.5 opacity-60">·</span>
@@ -1690,9 +1751,13 @@ export default function SlideCanvas({
                     className={`font-bold ${
                       compact
                         ? 'text-[7.5px] truncate'
-                        : 'text-sm md:text-lg leading-tight truncate'
+                        : 'leading-tight truncate'
                     }`}
-                    style={{ color: theme.text, fontFamily: theme.displayFont }}
+                    style={{
+                      color: theme.text,
+                      fontFamily: theme.displayFont,
+                      fontSize: fs(16.5),
+                    }}
                   >
                     {slide.title}
                   </h3>
@@ -1723,9 +1788,9 @@ export default function SlideCanvas({
               >
                 <div
                   className={`font-semibold shrink-0 ${
-                    compact ? 'text-[5px] mb-0.5' : 'text-[10px] uppercase tracking-wider mb-1'
+                    compact ? 'text-[5px] mb-0.5' : 'uppercase tracking-wider mb-1'
                   }`}
-                  style={{ color: theme.slideAccent }}
+                  style={{ color: theme.slideAccent, fontSize: fs(10) }}
                 >
                   हिन्दी
                 </div>
@@ -1733,9 +1798,9 @@ export default function SlideCanvas({
                   className={`shrink-0 whitespace-pre-line ${
                     compact
                       ? 'text-[5.5px] leading-tight line-clamp-2 mb-0.5'
-                      : 'text-xs md:text-[13px] leading-snug line-clamp-6 mb-2 font-medium'
+                      : 'leading-snug line-clamp-6 mb-2 font-medium'
                   }`}
-                  style={{ color: theme.text }}
+                  style={{ color: theme.text, fontSize: fs(12.5) }}
                 >
                   {slide.questionTextHi || slide.questionText || slide.subtitle || slide.bullets?.join('\n') || ''}
                 </p>
@@ -1759,9 +1824,12 @@ export default function SlideCanvas({
                       >
                         <span
                           className={`font-mono font-semibold shrink-0 ${
-                            compact ? 'text-[4.5px]' : 'text-xs'
+                            compact ? 'text-[4.5px]' : ''
                           }`}
-                          style={{ color: isCorrect ? theme.slideAccent : theme.secondaryAccent }}
+                          style={{
+                            color: isCorrect ? theme.slideAccent : theme.secondaryAccent,
+                            fontSize: fs(12),
+                          }}
                         >
                           {lbl}.
                         </span>
@@ -1769,9 +1837,9 @@ export default function SlideCanvas({
                           className={`${
                             compact
                               ? 'text-[4.5px] truncate'
-                              : 'text-[11px] md:text-[12.5px] leading-tight line-clamp-2 break-words'
+                              : 'leading-tight line-clamp-2 break-words'
                           } ${isCorrect ? 'font-semibold' : ''}`}
-                          style={{ color: theme.text }}
+                          style={{ color: theme.text, fontSize: fs(12) }}
                         >
                           {hiOpt?.text || ''}
                         </span>
@@ -1787,9 +1855,9 @@ export default function SlideCanvas({
               >
                 <div
                   className={`font-semibold shrink-0 ${
-                    compact ? 'text-[5px] mb-0.5' : 'text-[10px] uppercase tracking-wider mb-1'
+                    compact ? 'text-[5px] mb-0.5' : 'uppercase tracking-wider mb-1'
                   }`}
-                  style={{ color: theme.secondaryAccent }}
+                  style={{ color: theme.secondaryAccent, fontSize: fs(10) }}
                 >
                   English
                 </div>
@@ -1797,9 +1865,9 @@ export default function SlideCanvas({
                   className={`shrink-0 whitespace-pre-line ${
                     compact
                       ? 'text-[5.5px] leading-tight line-clamp-2 mb-0.5'
-                      : 'text-xs md:text-[13px] leading-snug line-clamp-6 mb-2 font-medium'
+                      : 'leading-snug line-clamp-6 mb-2 font-medium'
                   }`}
-                  style={{ color: theme.text }}
+                  style={{ color: theme.text, fontSize: fs(12.5) }}
                 >
                   {slide.questionText || slide.subtitle || slide.questionTextHi || slide.bullets?.join('\n') || ''}
                 </p>
@@ -1823,9 +1891,12 @@ export default function SlideCanvas({
                       >
                         <span
                           className={`font-mono font-semibold shrink-0 ${
-                            compact ? 'text-[4.5px]' : 'text-xs'
+                            compact ? 'text-[4.5px]' : ''
                           }`}
-                          style={{ color: isCorrect ? theme.slideAccent : theme.secondaryAccent }}
+                          style={{
+                            color: isCorrect ? theme.slideAccent : theme.secondaryAccent,
+                            fontSize: fs(12),
+                          }}
                         >
                           {lbl}.
                         </span>
@@ -1833,9 +1904,9 @@ export default function SlideCanvas({
                           className={`${
                             compact
                               ? 'text-[4.5px] truncate'
-                              : 'text-[11px] md:text-[12.5px] leading-tight line-clamp-2 break-words'
+                              : 'leading-tight line-clamp-2 break-words'
                           } ${isCorrect ? 'font-semibold' : ''}`}
-                          style={{ color: theme.text }}
+                          style={{ color: theme.text, fontSize: fs(12) }}
                         >
                           {enOpt?.text || ''}
                         </span>
@@ -1875,7 +1946,7 @@ export default function SlideCanvas({
                 <>
                   <div className="flex items-start justify-between gap-3">
                     <div
-                      className="text-[11px] md:text-[12px] leading-snug line-clamp-2"
+                      className="leading-snug line-clamp-2"
                       style={{
                         color:
                           showAnswer && (slide.correctAnswer || slide.explanation || slide.explanationHi)
@@ -1883,6 +1954,7 @@ export default function SlideCanvas({
                               ? theme.calloutText
                               : theme.text
                             : theme.textMuted,
+                        fontSize: fs(11.5),
                       }}
                     >
                       {showAnswer &&
@@ -2095,6 +2167,7 @@ export default function SlideCanvas({
             <SlideHeader
               kicker={slide.kicker || 'Key Formula'}
               title={slide.title}
+              subtitle={slide.subtitle}
               accentColor={theme.slideAccent}
               textColor={theme.text}
               mutedColor={theme.textMuted}
@@ -2103,6 +2176,7 @@ export default function SlideCanvas({
               instituteName={instituteName}
               showAccentRule={slide.showAccentRule}
               compact={compact}
+              fontScale={fontScale}
             />
 
             <div
@@ -2115,8 +2189,11 @@ export default function SlideCanvas({
               }}
             >
               <div
-                className={compact ? 'text-[7px] truncate max-w-full' : 'text-lg md:text-2xl'}
-                style={{ color: theme.calloutIsDark ? theme.calloutText : theme.slideAccent }}
+                className={compact ? 'text-[7px] truncate max-w-full' : ''}
+                style={{
+                  color: theme.calloutIsDark ? theme.calloutText : theme.slideAccent,
+                  fontSize: fs(21),
+                }}
               >
                 {compact ? (
                   <span className="font-mono">{slide.formula}</span>
@@ -2126,11 +2203,12 @@ export default function SlideCanvas({
               </div>
               {slide.formulaCaption && !compact && (
                 <p
-                  className="mt-2 text-xs"
+                  className="mt-2"
                   style={{
                     color: theme.calloutIsDark
                       ? palette.bookendMuted || theme.calloutText
                       : theme.textMuted,
+                    fontSize: fs(12.5),
                   }}
                 >
                   {slide.formulaCaption}
@@ -2144,9 +2222,9 @@ export default function SlideCanvas({
                   <li
                     key={i}
                     className={`flex items-start ${
-                      compact ? 'gap-1 text-[5.8px]' : 'gap-3 text-sm md:text-[15px]'
+                      compact ? 'gap-1 text-[5.8px]' : 'gap-3'
                     }`}
-                    style={{ color: theme.text }}
+                    style={{ color: theme.text, fontSize: fs(14.5) }}
                   >
                     <span
                       className={`rounded-full shrink-0 ${
@@ -2177,6 +2255,7 @@ export default function SlideCanvas({
               instituteName={instituteName}
               showAccentRule={slide.showAccentRule}
               compact={compact}
+              fontScale={fontScale}
             />
 
             <div className={compact ? 'space-y-1 my-1' : 'space-y-2.5 my-3'}>
@@ -2194,22 +2273,22 @@ export default function SlideCanvas({
                   <div className="min-w-0">
                     <div
                       className={`font-semibold tabular-nums ${
-                        compact ? 'text-[5.5px]' : 'text-xs'
+                        compact ? 'text-[5.5px]' : ''
                       }`}
-                      style={{ color: theme.slideAccent }}
+                      style={{ color: theme.slideAccent, fontSize: fs(12) }}
                     >
                       Step {idx + 1} · {st.stepTitle}
                     </div>
                     {!compact && (
-                      <div className="text-xs md:text-sm mt-0.5" style={{ color: theme.text }}>
+                      <div className="mt-0.5" style={{ color: theme.text, fontSize: fs(13.5) }}>
                         {st.content}
                       </div>
                     )}
                   </div>
                   {st.formula && !compact && (
                     <div
-                      className="shrink-0 text-xs md:text-sm"
-                      style={{ color: theme.secondaryAccent }}
+                      className="shrink-0"
+                      style={{ color: theme.secondaryAccent, fontSize: fs(13.5) }}
                     >
                       <MathBlock latex={st.formula} displayMode={false} />
                     </div>
@@ -2220,11 +2299,12 @@ export default function SlideCanvas({
 
             {slide.callout && !compact && (
               <div
-                className="px-4 py-2 rounded-xl border text-xs md:text-sm font-medium"
+                className="px-4 py-2 rounded-xl border font-medium"
                 style={{
                   backgroundColor: theme.calloutBg,
                   borderColor: theme.calloutBorder,
                   color: theme.calloutText,
+                  fontSize: fs(13),
                 }}
               >
                 {slide.callout}
@@ -2277,11 +2357,12 @@ export default function SlideCanvas({
 
             {slide.callout && !compact && (
               <div
-                className="px-4 py-2.5 rounded-xl border text-xs md:text-sm font-medium"
+                className="px-4 py-2.5 rounded-xl border font-medium"
                 style={{
                   backgroundColor: theme.calloutBg,
                   borderColor: theme.calloutBorder,
                   color: theme.calloutText,
+                  fontSize: fs(13),
                 }}
               >
                 {slide.callout}

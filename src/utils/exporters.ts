@@ -190,20 +190,23 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         // Ignore invalid logo
       }
     }
-    s.addText(kickerText, {
-      x: marginX,
-      y: 0.44,
-      w: contentW - 0.8,
-      h: 0.3,
-      fontFace: bodyFont,
-      fontSize: 11.5,
-      bold: true,
-      color: primary,
-      fit: 'shrink',
-    });
+    const hasKicker = Boolean(kickerText && kickerText.trim());
+    if (hasKicker) {
+      s.addText(kickerText, {
+        x: marginX,
+        y: 0.44,
+        w: contentW - 0.8,
+        h: 0.3,
+        fontFace: bodyFont,
+        fontSize: 11.5,
+        bold: true,
+        color: primary,
+        fit: 'shrink',
+      });
+    }
     s.addText(titleText, {
       x: marginX,
-      y: 0.74,
+      y: hasKicker ? 0.74 : 0.48,
       w: contentW - 0.75,
       h: 0.68,
       fontFace: displayFont,
@@ -220,7 +223,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
     if (showRule) {
       s.addShape('rect', {
         x: marginX,
-        y: 1.44,
+        y: hasKicker ? 1.44 : 1.18,
         w: 0.75,
         h: 0.045,
         fill: { color: primary },
@@ -444,7 +447,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         });
       }
     } else if (slide.layout === 'two-column') {
-      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule);
       const isDarkLeft = !slide.leftPanel?.variant || slide.leftPanel.variant === 'dark';
       const leftFill = isDarkLeft ? calloutBg : slide.leftPanel?.variant === 'soft' ? surfaceSoft : surface;
       const leftText = isDarkLeft ? calloutText : text;
@@ -470,7 +473,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
           color: primary,
         });
       }
-      s.addText(slide.leftPanel?.title || '[Key Point Title]', {
+      s.addText(slide.leftPanel?.title || '', {
         x: marginX + 0.38,
         y: 2.75,
         w: 4.2,
@@ -546,7 +549,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         );
       }
     } else if (slide.layout === 'card-grid-3') {
-      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule);
       const gap = 0.3;
       const cardW = (contentW - gap * 2) / 3;
       (slide.cards || []).slice(0, 3).forEach((card, i) => {
@@ -596,7 +599,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         });
       });
     } else if (slide.layout === 'card-grid-4') {
-      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule);
       const gapX = 0.32;
       const gapY = 0.3;
       const cardW = (contentW - gapX) / 2;
@@ -661,9 +664,9 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         });
       });
     } else if (slide.layout === 'table') {
-      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule);
       const hdrFill = slide.tableHeaderTone === 'primary' ? brandPrimary : brandSecondary;
-      const headers = slide.tableHeaders || ['[Column 01]', '[Column 02]', '[Column 03]'];
+      const headers = slide.tableHeaders || ['Column 1', 'Column 2', 'Column 3'];
       const rows = slide.tableRows || [];
 
       const headerBorder: [
@@ -1088,7 +1091,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         });
       }
     } else if (slide.layout === 'image-text') {
-      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule);
       const imgW = 5.6;
       const imgH = 4.05;
       if (slide.imageDataUrl) {
@@ -1114,7 +1117,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
           fill: { color: surfaceSoft },
           line: { color: border, width: 0.75 },
         });
-        s.addText(slide.imageLabel || '[Image]', {
+        s.addText(slide.imageLabel || 'Visual placeholder', {
           x: marginX,
           y: 3.55,
           w: imgW,
@@ -1230,7 +1233,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         });
       }
     } else if (slide.layout === 'comparison') {
-      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule);
       const gap = 0.45;
       const colW = (contentW - gap) / 2;
       [
@@ -1255,7 +1258,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
           fill: { color },
           line: { type: 'none' },
         });
-        s.addText(side?.title || `[Category ${sIdx === 0 ? 'A' : 'B'}]`, {
+        s.addText(side?.title || `Column ${sIdx === 0 ? 'A' : 'B'}`, {
           x: cx + 0.35,
           y: 2.32,
           w: colW - 0.7,
@@ -1283,7 +1286,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         );
       });
     } else if (slide.layout === 'visual') {
-      addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
+      addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule);
       if (slide.imageDataUrl) {
         try {
           s.addImage({
@@ -1307,7 +1310,7 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
           fill: { color: surfaceSoft },
           line: { color: border, width: 0.75 },
         });
-        s.addText(slide.imageLabel || '[Image / Diagram / Map]', {
+        s.addText(slide.imageLabel || 'Upload diagram or map', {
           x: marginX,
           y: 3.7,
           w: contentW,
@@ -2372,18 +2375,22 @@ function drawCanvasHeader(
   if (logoImg) {
     drawImageContain(ctx, logoImg, 868, 28, 40, 40);
   }
-  const kickerBlock = fitTextBlock(ctx, kickerText, headerMaxW, 20, {
-    weight: '600',
-    family: theme.bodyFont,
-    maxFontSize: 10.5,
-    minFontSize: 8.5,
-    maxLines: 1,
-  });
-  drawFittedLines(ctx, kickerBlock, 52, 30, theme.slideAccent, {
-    weight: '600',
-    family: theme.bodyFont,
-  });
+  const hasKicker = Boolean(kickerText && kickerText.trim());
+  if (hasKicker) {
+    const kickerBlock = fitTextBlock(ctx, kickerText, headerMaxW, 20, {
+      weight: '600',
+      family: theme.bodyFont,
+      maxFontSize: 10.5,
+      minFontSize: 8.5,
+      maxLines: 1,
+    });
+    drawFittedLines(ctx, kickerBlock, 52, 30, theme.slideAccent, {
+      weight: '600',
+      family: theme.bodyFont,
+    });
+  }
 
+  const titleTopY = hasKicker ? 50 : 32;
   const titleBlock = fitTextBlock(ctx, titleText, headerMaxW, 50, {
     weight: '700',
     family: theme.displayFont,
@@ -2392,19 +2399,19 @@ function drawCanvasHeader(
     lineHeightRatio: 1.18,
     maxLines: 2,
   });
-  drawFittedLines(ctx, titleBlock, 52, 50, theme.text, {
+  drawFittedLines(ctx, titleBlock, 52, titleTopY, theme.text, {
     weight: '700',
     family: theme.displayFont,
   });
 
-  let bottomY = 50 + titleBlock.totalHeight;
+  let bottomY = titleTopY + titleBlock.totalHeight;
   if (showRule) {
     ctx.fillStyle = theme.slideAccent;
     drawRoundRect(ctx, 52, bottomY + 6, 42, 3, 1.5);
     ctx.fill();
     bottomY += 16;
   }
-  return Math.max(106, bottomY + 14);
+  return Math.max(hasKicker ? 106 : 90, bottomY + 14);
 }
 
 function renderSlideToCanvas(
@@ -2576,7 +2583,7 @@ function renderSlideToCanvas(
       });
     }
   } else if (slide.layout === 'two-column') {
-    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
     const panelH = 468 - contentTopY;
     const isDarkLeft = !slide.leftPanel?.variant || slide.leftPanel.variant === 'dark';
     drawRoundRect(ctx, 52, contentTopY + 8, 356, panelH - 16, 12);
@@ -2604,7 +2611,7 @@ function renderSlideToCanvas(
       drawFittedLines(ctx, eb, 80, ly, theme.slideAccent, { weight: '600', family: bodyFam });
       ly += eb.totalHeight + 10;
     }
-    const lt = fitTextBlock(ctx, slide.leftPanel?.title || '[Key Point Title]', 300, 88, {
+    const lt = fitTextBlock(ctx, slide.leftPanel?.title || '', 300, 88, {
       weight: '700',
       family: displayFam,
       maxFontSize: 22,
@@ -2668,7 +2675,7 @@ function renderSlideToCanvas(
       if (ry > 460) break;
     }
   } else if (slide.layout === 'card-grid-3') {
-    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
     const gap = 22;
     const cardW = (856 - gap * 2) / 3;
     const cardH = 248;
@@ -2712,7 +2719,7 @@ function renderSlideToCanvas(
       drawFittedLines(ctx, bb, cx + 22, cy + 66 + tb.totalHeight, theme.textMuted, { family: bodyFam });
     });
   } else if (slide.layout === 'card-grid-4') {
-    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
     const gapX = 22;
     const gapY = 20;
     const cardW = (856 - gapX) / 2;
@@ -2761,8 +2768,8 @@ function renderSlideToCanvas(
       drawFittedLines(ctx, bb, cx + 80, cy + 62, theme.textMuted, { family: bodyFam });
     });
   } else if (slide.layout === 'table') {
-    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
-    const headers = slide.tableHeaders || ['[Column 01]', '[Column 02]', '[Column 03]'];
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
+    const headers = slide.tableHeaders || ['Column 1', 'Column 2', 'Column 3'];
     const rows = (slide.tableRows || []).slice(0, 7);
     const tableY = contentTopY + 18;
     const tableW = 856;
@@ -3185,7 +3192,7 @@ function renderSlideToCanvas(
       });
     }
   } else if (slide.layout === 'image-text') {
-    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
     const imgX = 52;
     const imgY = contentTopY + 14;
     const imgW = 412;
@@ -3204,7 +3211,7 @@ function renderSlideToCanvas(
       ctx.fillStyle = theme.textMuted;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(slide.imageLabel || '[Image]', imgX + imgW / 2, imgY + imgH / 2);
+      ctx.fillText(slide.imageLabel || 'Visual placeholder', imgX + imgW / 2, imgY + imgH / 2);
     }
     if (slide.imageCaption) {
       const cb = fitTextBlock(ctx, slide.imageCaption, imgW, 24, {
@@ -3295,7 +3302,7 @@ function renderSlideToCanvas(
       });
     }
   } else if (slide.layout === 'comparison') {
-    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
     const gap = 28;
     const colW = (856 - gap) / 2;
     const cardH = Math.min(310, 466 - contentTopY - 14);
@@ -3316,7 +3323,7 @@ function renderSlideToCanvas(
       ctx.fillStyle = color;
       ctx.fillRect(cx + 12, cy, colW - 24, 4);
 
-      const tb = fitTextBlock(ctx, side?.title || `[Category ${sIdx === 0 ? 'A' : 'B'}]`, colW - 56, 36, {
+      const tb = fitTextBlock(ctx, side?.title || `Column ${sIdx === 0 ? 'A' : 'B'}`, colW - 56, 36, {
         weight: '700',
         family: displayFam,
         maxFontSize: 19,
@@ -3345,7 +3352,7 @@ function renderSlideToCanvas(
       }
     });
   } else if (slide.layout === 'visual') {
-    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
     const boxY = contentTopY + 12;
     const boxH = 442 - boxY;
     if (slideImg) {
@@ -3361,7 +3368,7 @@ function renderSlideToCanvas(
       ctx.fillStyle = theme.textMuted;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(slide.imageLabel || '[Image / Diagram / Map]', PDF_W / 2, boxY + boxH / 2);
+      ctx.fillText(slide.imageLabel || 'Upload diagram or map', PDF_W / 2, boxY + boxH / 2);
     }
     if (slide.imageCaption) {
       const cb = fitTextBlock(ctx, slide.imageCaption, 820, 26, {
