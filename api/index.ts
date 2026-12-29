@@ -124,25 +124,6 @@ function isGeminiModelNotFound(err: unknown): boolean {
 
 const GEMINI_MODEL_FALLBACK_ORDER = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  return await new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`${label} timeout after ${timeoutMs}ms`)),
-      timeoutMs,
-    );
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
-}
-
 async function runGeminiWithModelFallback<T>(
   runner: (model: string, allowThinkingConfig: boolean) => Promise<T>,
   onFallback?: (failedModel: string, nextModel: string) => void,
@@ -151,12 +132,8 @@ async function runGeminiWithModelFallback<T>(
   for (let i = 0; i < GEMINI_MODEL_FALLBACK_ORDER.length; i++) {
     const model = GEMINI_MODEL_FALLBACK_ORDER[i];
     const allowThinkingConfig = model === 'gemini-helium';
-    const attemptTimeoutMs = i === 0 ? 28_000 : 18_000;
     try {
-      return await runWithRetry(
-        () => withTimeout(runner(model, allowThinkingConfig), attemptTimeoutMs, model),
-        i === 0 ? 1 : 0,
-      );
+      return await runWithRetry(() => runner(model, allowThinkingConfig), i === 0 ? 1 : 0);
     } catch (err) {
       lastError = err;
       const canFallback = isGeminiRateLimitOrTransient(err) || isGeminiModelNotFound(err);
@@ -647,8 +624,6 @@ function isMcqSlideIncomplete(slide: ReturnType<typeof normalizeSlide>): boolean
   return !hasStem || Math.max(enCount, hiCount) < 2;
 }
 
-const SERVERLESS_REPAIR_BUDGET_MS = 40_000;
-
 async function repairIncompleteMcqSlide(
   ai: GoogleGenAI,
   incomplete: ReturnType<typeof normalizeSlide>,
@@ -656,7 +631,6 @@ async function repairIncompleteMcqSlide(
   bilingualMcq: boolean,
   bilingualLayoutName: 'mcq-bilingual' | 'mcq-bilingual-stacked',
   includeAnswers: boolean,
-  timeoutMs = 12_000,
 ): Promise<ReturnType<typeof normalizeSlide>> {
   const repairInput: Array<
     | { type: 'image'; mime_type: string; data: string }
@@ -687,9 +661,8 @@ Re-read the attached page and output the COMPLETE JSON for this exact question.
 - Return layout "${bilingualMcq ? bilingualLayoutName : 'mcq'}". Do NOT leave questionText or options empty.`,
   });
 
-  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
-    const fastCall = ai.interactions.create({
+    const res = await ai.interactions.create({
       model: 'gemini-3.5-flash-lite',
       system_instruction:
         'You recover missing question text and options A-D for a single MCQ slide quickly. Always populate questionText, options (all 4 A-D), and for bilingual mode questionTextHi + optionsHi in crisp Unicode Devanagari.',
@@ -701,11 +674,6 @@ Re-read the attached page and output the COMPLETE JSON for this exact question.
       },
       store: false,
     });
-    const timeoutPromise = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), Math.max(3000, timeoutMs));
-    });
-    const res = await Promise.race([fastCall.catch(() => null), timeoutPromise]);
-    if (!res) return incomplete;
     const parsed = safeParseJsonObject(res.output_text || '');
     if (!parsed) return incomplete;
     const repaired = normalizeSlide(
@@ -719,8 +687,6 @@ Re-read the attached page and output the COMPLETE JSON for this exact question.
     return !isMcqSlideIncomplete(repaired) ? { ...repaired, id: incomplete.id } : incomplete;
   } catch {
     return incomplete;
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 
@@ -1088,7 +1054,6 @@ const app = express();
     };
 
     try {
-      const requestStartedAt = Date.now();
       const body = (req.body ?? {}) as Record<string, unknown>;
       const prompt = sanitizeString(body.prompt, 2500);
       const rawDeckType = sanitizeString(body.deckType, 40);
@@ -1303,14 +1268,7 @@ CRITICAL RULES:
               if (bilingualMcq && ps.layout === 'mcq') {
                 ps = { ...ps, layout: bilingualLayoutName };
               }
-              if (
-                isMcqSlideIncomplete(ps) &&
-                Date.now() - requestStartedAt < SERVERLESS_REPAIR_BUDGET_MS
-              ) {
-                const remainingBudget = Math.min(
-                  12_000,
-                  Math.max(4_000, 48_000 - (Date.now() - requestStartedAt)),
-                );
+              if (isMcqSlideIncomplete(ps)) {
                 ps = await repairIncompleteMcqSlide(
                   ai,
                   ps,
@@ -1318,7 +1276,6 @@ CRITICAL RULES:
                   bilingualMcq,
                   bilingualLayoutName,
                   includeAnswers,
-                  remainingBudget,
                 );
               }
               pageSlides[psIdx] = ps;
@@ -1696,42 +1653,34 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
 
       // If streamed JSON truncated mid-object (common on fast streams), retry once non-streaming
       if ((!parsedJson || rawSlides.length === 0) && !clientClosed) {
-        const elapsed = Date.now() - requestStartedAt;
-        const remainingMs = Math.min(32_000, Math.max(8_000, 52_000 - elapsed));
-        if (elapsed < 44_000) {
-          sendEvent('status', {
-            phase: 'finalize',
-            percent: 96,
-            headline: 'Re-reading full JSON output to complete every slide',
+        sendEvent('status', {
+          phase: 'finalize',
+          percent: 96,
+          headline: 'Re-reading full JSON output to complete every slide',
+        });
+        try {
+          const fallbackRes = await ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            system_instruction: systemInstruction,
+            input: inputContent,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: SLIDE_SCHEMA,
+            },
+            stream: false,
+            store: false,
           });
-          try {
-            const fallbackRes = await withTimeout(
-              ai.interactions.create({
-                model: 'gemini-3.5-flash-lite',
-                system_instruction: systemInstruction,
-                input: inputContent,
-                response_format: {
-                  type: 'text',
-                  mime_type: 'application/json',
-                  schema: SLIDE_SCHEMA,
-                },
-                stream: false,
-                store: false,
-              }),
-              remainingMs,
-              'gemini-3.5-flash-lite-recovery',
-            );
-            const fallbackParsed = safeParseJsonObject(fallbackRes.output_text || '');
-            if (fallbackParsed && Array.isArray(fallbackParsed.slides) && fallbackParsed.slides.length > 0) {
-              parsedJson = fallbackParsed;
-              rawSlides = fallbackParsed.slides;
-            }
-          } catch (recoverErr) {
-            console.error(
-              'Non-stream recovery error:',
-              recoverErr instanceof Error ? recoverErr.message : String(recoverErr),
-            );
+          const fallbackParsed = safeParseJsonObject(fallbackRes.output_text || '');
+          if (fallbackParsed && Array.isArray(fallbackParsed.slides) && fallbackParsed.slides.length > 0) {
+            parsedJson = fallbackParsed;
+            rawSlides = fallbackParsed.slides;
           }
+        } catch (recoverErr) {
+          console.error(
+            'Non-stream recovery error:',
+            recoverErr instanceof Error ? recoverErr.message : String(recoverErr),
+          );
         }
       }
 
@@ -1751,12 +1700,9 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
           : normalized;
       });
 
-      // Automatically repair any incomplete MCQ slide only when enough serverless time remains
+      // Automatically repair any incomplete MCQ slide
       for (let i = 0; i < slides.length; i++) {
-        const elapsed = Date.now() - requestStartedAt;
-        if (elapsed >= SERVERLESS_REPAIR_BUDGET_MS) break;
         if (isMcqSlideIncomplete(slides[i]) && !clientClosed) {
-          const remainingBudget = Math.min(12_000, Math.max(4_000, 48_000 - elapsed));
           sendEvent('status', {
             phase: 'finalize',
             percent: 97,
@@ -1769,7 +1715,6 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
             bilingualMcq,
             bilingualLayoutName,
             includeAnswers,
-            remainingBudget,
           );
         }
       }
@@ -1791,6 +1736,151 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
       sendEvent('error', { message: mapped.message });
       cleanup();
       res.end();
+    }
+  });
+
+  // Single-page extraction endpoint for reliable multi-page uploads (one request per page)
+  app.post('/api/extract-page', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const imageItem = body.image;
+      if (!imageItem) {
+        res.status(400).json({ error: 'Missing page file payload.' });
+        return;
+      }
+
+      const prompt = sanitizeString(body.prompt, 4000);
+      const deckType = sanitizeString(body.deckType, 40) || 'lecture';
+      const includeAnswers = body.includeAnswers !== false;
+      const bilingualMcq = body.bilingualMcq === true;
+      const bilingualMcqLayout =
+        sanitizeString(body.bilingualMcqLayout, 20) === 'stacked' ? 'stacked' : 'split';
+      const bilingualLayoutName: 'mcq-bilingual' | 'mcq-bilingual-stacked' =
+        bilingualMcqLayout === 'stacked' ? 'mcq-bilingual-stacked' : 'mcq-bilingual';
+      const pageIndex = Math.max(0, Number(body.pageIndex) || 0);
+      const totalPages = Math.max(1, Number(body.totalPages) || 1);
+      const subjectHint = sanitizeString(body.subject, 100);
+
+      const { units, error: unitError } = await buildExtractionUnits([imageItem]);
+      if (unitError || units.length === 0) {
+        res.status(400).json({ error: unitError || 'Could not read the uploaded page.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const pageInstruction = `You are performing COMPLETE, ZERO-SKIP extraction of ONE page/section from a teacher's exam paper, PDF, DOCX, or handwritten notes.
+CRITICAL RULES:
+1. EXTRACT EVERY SINGLE VISIBLE QUESTION, MCQ (with exact options A, B, C, D and printed questionNumber), definition, formula, and concept on this page. DO NOT skip, truncate, summarize, or drop ANY question — even if there are 15 or 20 questions on this single page!
+2. If the image or scan is rotated sideways (90° or 270°) or upside down, mentally rotate it and read EVERY column cleanly in upright orientation.
+3. Preserve the EXACT original language of the source text (e.g., Hindi/Devanagari stays pure crisp Unicode Devanagari, English stays English) unless the teacher's request explicitly asks to translate.
+4. Put math expressions in valid LaTeX syntax inside the "formula" field (without outer $ delimiters). Never wrap normal text in markdown ** or #.
+5. Do NOT emit a generic "title" slide or "summary" slide for this page — return ONLY the extracted content / MCQ slides from this page (except include deckTitle, deckSubtitle, and subject metadata).
+6. For every MCQ slide: ${
+        bilingualMcq
+          ? `use "layout": "${bilingualLayoutName}" with BOTH accurate Hindi (Unicode Devanagari in questionTextHi, optionsHi A-D, explanationHi) AND accurate English (questionText, options A-D, explanation). Translate cleanly if the source page only shows one language.`
+          : 'use "layout": "mcq" with exact options A/B/C/D.'
+      } NEVER omit questionText or options — every MCQ MUST include a complete questionText AND all 4 options as [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}]. For "Match the Following" (List-I / List-II) questions, write BOTH List-I and List-II lines separated by \\n inside questionText / questionTextHi and put the 4 matching code combinations inside options / optionsHi A-D. NEVER put MCQ answers only in a summary slide. Preserve exact printed questionNumber and ${
+        includeAnswers
+          ? 'use the printed answer key (उत्तर) if shown or solve accurately for correctAnswer, with concise explanation'
+          : 'include a short hint in explanation'
+      }.
+7. Deck format style: ${getDeckTypeGuide(deckType)}`;
+
+      const extractedSlides: Array<ReturnType<typeof normalizeSlide>> = [];
+      let deckTitle = '';
+      let deckSubtitle = '';
+      let detectedSubject = subjectHint;
+
+      for (let uIdx = 0; uIdx < units.length; uIdx++) {
+        const unit = units[uIdx];
+        const unitInput: Array<
+          | { type: 'image'; mime_type: string; data: string }
+          | { type: 'document'; mime_type: string; data: string }
+          | { type: 'text'; text: string }
+        > = [];
+
+        if (unit.kind === 'image') {
+          unitInput.push({ type: 'image', mime_type: unit.mimeType, data: unit.base64 });
+        } else if (unit.kind === 'pdf') {
+          unitInput.push({ type: 'document', mime_type: PDF_MIME, data: unit.base64 });
+        } else {
+          unitInput.push({ type: 'text', text: unit.text });
+        }
+
+        unitInput.push({
+          type: 'text',
+          text: `Page ${pageIndex + 1} of ${totalPages} (${unit.label}).\nTeacher request: ${
+            prompt || 'Extract every single question and note from this page completely.'
+          }\nExtract ALL visible items without skipping any.`,
+        });
+
+        const interaction = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
+          ai.interactions.create({
+            model,
+            system_instruction: pageInstruction,
+            input: unitInput,
+            ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: SLIDE_SCHEMA,
+            },
+            store: false,
+          }),
+        );
+
+        const parsed = safeParseJsonObject(interaction.output_text || '');
+        if (!parsed) continue;
+
+        if (!deckTitle && typeof parsed.deckTitle === 'string' && parsed.deckTitle.trim()) {
+          deckTitle = sanitizeString(parsed.deckTitle, 180);
+        }
+        if (!deckSubtitle && typeof parsed.deckSubtitle === 'string' && parsed.deckSubtitle.trim()) {
+          deckSubtitle = sanitizeString(parsed.deckSubtitle, 240);
+        }
+        if (!detectedSubject && typeof parsed.subject === 'string' && parsed.subject.trim()) {
+          detectedSubject = sanitizeString(parsed.subject, 100);
+        }
+
+        const rawSlides = Array.isArray(parsed.slides) ? parsed.slides : [];
+        const pageSlides = rawSlides
+          .map((s, idx) =>
+            normalizeSlide((s ?? {}) as Record<string, unknown>, extractedSlides.length + idx),
+          )
+          .filter((s) => s.layout !== 'title' && s.layout !== 'summary');
+
+        for (let psIdx = 0; psIdx < pageSlides.length; psIdx++) {
+          let ps = pageSlides[psIdx];
+          if (bilingualMcq && ps.layout === 'mcq') {
+            ps = { ...ps, layout: bilingualLayoutName };
+          }
+          if (isMcqSlideIncomplete(ps)) {
+            ps = await repairIncompleteMcqSlide(
+              ai,
+              ps,
+              [unit],
+              bilingualMcq,
+              bilingualLayoutName,
+              includeAnswers,
+            );
+          }
+          pageSlides[psIdx] = ps;
+        }
+
+        extractedSlides.push(...pageSlides);
+      }
+
+      res.json({
+        deckTitle,
+        deckSubtitle,
+        subject: detectedSubject,
+        slides: extractedSlides,
+        unitsProcessed: units.length,
+      });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      console.error('Page extraction error:', err instanceof Error ? err.message : String(err));
+      res.status(mapped.status).json({ error: mapped.message });
     }
   });
 

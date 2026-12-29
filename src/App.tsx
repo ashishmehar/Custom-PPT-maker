@@ -24,9 +24,70 @@ import {
   GeneratedDeck,
   GenerationProgressState,
   GenerationStep,
+  Slide,
   ThemePalette,
   UploadedNoteImage,
 } from './types/deck';
+
+function normalizeClientDedupeKey(value?: string): string {
+  return (value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+    .trim()
+    .slice(0, 60);
+}
+
+function dedupeAndSortClientSlides(
+  slides: Slide[],
+  deckType: DeckType,
+): { slides: Slide[]; removed: number } {
+  const isMcqSlide = (s: Slide) =>
+    s.layout === 'mcq' || s.layout === 'mcq-bilingual' || s.layout === 'mcq-bilingual-stacked';
+  const seenMcqNumbers = new Set<number>();
+  const seenMcqTexts = new Set<string>();
+  const seenNonMcq = new Set<string>();
+  const unique: Slide[] = [];
+  let removed = 0;
+
+  for (const s of slides) {
+    if (isMcqSlide(s)) {
+      const textKey = normalizeClientDedupeKey(s.questionText || s.questionTextHi || s.title);
+      const qNum =
+        typeof s.questionNumber === 'number' && s.questionNumber > 0 ? s.questionNumber : null;
+      if (textKey.length >= 12 && seenMcqTexts.has(textKey)) {
+        removed += 1;
+        continue;
+      }
+      if (qNum !== null && seenMcqNumbers.has(qNum) && textKey.length > 0 && seenMcqTexts.has(textKey)) {
+        removed += 1;
+        continue;
+      }
+      if (qNum !== null) seenMcqNumbers.add(qNum);
+      if (textKey.length >= 12) seenMcqTexts.add(textKey);
+      unique.push(s);
+    } else {
+      const key = `${s.layout}:${normalizeClientDedupeKey(s.title)}`;
+      if (key.length > 10 && seenNonMcq.has(key)) {
+        removed += 1;
+        continue;
+      }
+      seenNonMcq.add(key);
+      unique.push(s);
+    }
+  }
+
+  if (deckType === 'mcq') {
+    const mcqSlides = unique.filter(isMcqSlide);
+    const withNum = mcqSlides.filter((s) => typeof s.questionNumber === 'number');
+    if (withNum.length >= Math.max(2, mcqSlides.length * 0.6)) {
+      const nonMcq = unique.filter((s) => !isMcqSlide(s));
+      mcqSlides.sort((a, b) => (a.questionNumber ?? 9999) - (b.questionNumber ?? 9999));
+      return { slides: [...mcqSlides, ...nonMcq], removed };
+    }
+  }
+
+  return { slides: unique, removed };
+}
 
 const STORAGE_KEYS = {
   activeDeck: 'boarddeck_active_deck_v1',
@@ -311,63 +372,347 @@ export default function App() {
     }, 250);
 
     try {
-      const response = await fetch('/api/generate-deck-stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          images: payload.images.map((img) => ({ dataUrl: img.dataUrl, name: img.name })),
-          prompt: payload.prompt,
-          deckType: payload.deckType,
-          compilerTarget: payload.compilerTarget,
-          slideCountHint: payload.slideCountHint,
-          includeAnswers: payload.includeAnswers,
-          includeSummary: payload.includeSummary,
-          bilingualMcq: payload.bilingualMcq,
-          bilingualMcqLayout: payload.bilingualMcqLayout,
-          instituteName: brandKit.instituteName,
-          classLabel: brandKit.classLabel,
-          subject: brandKit.subject,
-        }),
-      });
+      let data: {
+        deckTitle: string;
+        deckSubtitle: string;
+        subject: string;
+        extractedSummary?: string;
+        slides: GeneratedDeck['slides'];
+      };
 
-      if (!response.ok || !response.body) {
-        let detail = '';
-        try {
-          const text = await response.text();
-          if (text) {
-            try {
-              const parsed = JSON.parse(text) as { error?: string; message?: string };
-              detail = parsed.error || parsed.message || '';
-            } catch {
-              detail = '';
+      if (payload.images.length > 1) {
+        // Multi-page uploads: send one HTTP request per page so large batches never hit payload or duration limits
+        const totalPages = payload.images.length;
+        const allSlides: Slide[] = [];
+        const allTitles: string[] = [];
+        let deckTitle = '';
+        let deckSubtitle = '';
+        let detectedSubject = brandKit.subject;
+        let thoughtText = '';
+        const thinkingStartAt = Date.now();
+
+        setGenerationProgress((prev) => {
+          if (!prev) return prev;
+          const now = Date.now();
+          return {
+            ...prev,
+            phase: 'analyze',
+            percent: 12,
+            headline: `Prepared ${totalPages} pages for extraction`,
+            steps: prev.steps.map((s) => {
+              if (s.id === 'prepare') {
+                return {
+                  ...s,
+                  label: `Prepared ${totalPages} pages`,
+                  status: 'done',
+                  durationMs: s.startedAt ? now - s.startedAt : undefined,
+                };
+              }
+              if (s.id === 'analyze') {
+                return {
+                  ...s,
+                  label: `Extracting all items across ${totalPages} pages`,
+                  status: 'done',
+                  startedAt: now,
+                  durationMs: 0,
+                };
+              }
+              if (s.id === 'thinking') {
+                return {
+                  ...s,
+                  label: 'Thinking skipped (fast mode)',
+                  status: 'done',
+                };
+              }
+              if (s.id === 'generating') {
+                return {
+                  ...s,
+                  label: `Extracting page 1 of ${totalPages}`,
+                  status: 'active',
+                  startedAt: now,
+                };
+              }
+              return s;
+            }),
+          };
+        });
+
+        for (let i = 0; i < totalPages; i++) {
+          if (controller.signal.aborted) return;
+          const img = payload.images[i];
+          const basePct = 14 + Math.round((i / totalPages) * 76);
+
+          setGenerationProgress((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: 'generating',
+                  percent: Math.max(prev.percent, basePct),
+                  headline: `Scanning ${i + 1} of ${totalPages}: ${img.name}`,
+                  steps: prev.steps.map((s) =>
+                    s.id === 'generating'
+                      ? {
+                          ...s,
+                          status: 'active',
+                          label: `Extracting page ${i + 1} of ${totalPages} (${allSlides.length} slides found)`,
+                        }
+                      : s,
+                  ),
+                }
+              : prev,
+          );
+
+          try {
+            const pageRes = await fetch('/api/extract-page', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                image: { dataUrl: img.dataUrl, name: img.name },
+                prompt: payload.prompt,
+                deckType: payload.deckType,
+                includeAnswers: payload.includeAnswers,
+                bilingualMcq: payload.bilingualMcq,
+                bilingualMcqLayout: payload.bilingualMcqLayout,
+                instituteName: brandKit.instituteName,
+                classLabel: brandKit.classLabel,
+                subject: brandKit.subject,
+                pageIndex: i,
+                totalPages,
+              }),
+            });
+
+            if (!pageRes.ok) {
+              let detail = '';
+              try {
+                const parsedErr = (await pageRes.json()) as { error?: string; message?: string };
+                detail = parsedErr.error || parsedErr.message || '';
+              } catch {
+                detail = '';
+              }
+              if (allSlides.length === 0 && i === totalPages - 1) {
+                throw new Error(detail || `Could not read page ${i + 1} (HTTP ${pageRes.status}).`);
+              }
+              if (pageRes.status === 401 || pageRes.status === 403) {
+                throw new Error(detail || 'API key rejected by server. Please verify GEMINI_API_KEY.');
+              }
+              const skipLine = `Page ${i + 1}/${totalPages} (${img.name}): skipped — keeping ${allSlides.length} slide${allSlides.length === 1 ? '' : 's'}.\n`;
+              thoughtText = (thoughtText + skipLine).slice(-1600);
+            } else {
+              const pageData = (await pageRes.json()) as {
+                deckTitle?: string;
+                deckSubtitle?: string;
+                subject?: string;
+                slides?: Slide[];
+              };
+              if (!deckTitle && pageData.deckTitle) deckTitle = pageData.deckTitle;
+              if (!deckSubtitle && pageData.deckSubtitle) deckSubtitle = pageData.deckSubtitle;
+              if (!detectedSubject && pageData.subject) detectedSubject = pageData.subject;
+
+              const pageSlides = Array.isArray(pageData.slides) ? pageData.slides : [];
+              for (const ps of pageSlides) {
+                allSlides.push(ps);
+                const isMcq =
+                  ps.layout === 'mcq' ||
+                  ps.layout === 'mcq-bilingual' ||
+                  ps.layout === 'mcq-bilingual-stacked';
+                allTitles.push(
+                  isMcq && ps.questionNumber ? `Q${ps.questionNumber}. ${ps.title}` : ps.title,
+                );
+              }
+
+              const okLine = `Page ${i + 1}/${totalPages} (${img.name}): extracted ${pageSlides.length} slide${pageSlides.length === 1 ? '' : 's'} (total: ${allSlides.length}).\n`;
+              thoughtText = (thoughtText + okLine).slice(-1600);
             }
+          } catch (pageErr) {
+            if (controller.signal.aborted) return;
+            if (allSlides.length === 0 && i === totalPages - 1) {
+              throw pageErr;
+            }
+            const msg = pageErr instanceof Error ? pageErr.message : 'network error';
+            if (/GEMINI_API_KEY|API key/i.test(msg)) {
+              throw pageErr;
+            }
+            const errLine = `Page ${i + 1}/${totalPages} (${img.name}): skipped (${msg}) — continuing.\n`;
+            thoughtText = (thoughtText + errLine).slice(-1600);
           }
-        } catch {
-          detail = '';
-        }
-        if (detail) {
-          throw new Error(detail);
-        }
-        if (response.status === 404) {
-          throw new Error(
-            'Slide generation API endpoint was not found (HTTP 404). Redeploy the project with the latest api/index.ts and vercel.json files.',
+
+          const donePct = 14 + Math.round(((i + 1) / totalPages) * 78);
+          setGenerationProgress((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phase: 'generating',
+                  percent: Math.min(93, donePct),
+                  slidesDetected: allSlides.length,
+                  outputItems: allTitles.slice(-18),
+                  thoughtText,
+                  thinkingMs: Date.now() - thinkingStartAt,
+                  headline: `Extracted ${allSlides.length} slides from ${i + 1}/${totalPages} pages`,
+                }
+              : prev,
           );
         }
-        if (response.status === 413) {
-          throw new Error(
-            'Uploaded files exceed the serverless request size limit (HTTP 413). Upload fewer or smaller pages per batch.',
-          );
-        }
-        if (response.status === 504) {
-          throw new Error(
-            'The server timed out while starting slide generation (HTTP 504). Try fewer pages at a time.',
-          );
-        }
-        throw new Error(
-          `Could not start slide generation stream (HTTP ${response.status}). Please verify GEMINI_API_KEY and redeploy.`,
+
+        if (controller.signal.aborted) return;
+
+        setGenerationProgress((prev) => {
+          if (!prev) return prev;
+          const now = Date.now();
+          return {
+            ...prev,
+            phase: 'finalize',
+            percent: 96,
+            headline: 'Removing duplicates and assembling final deck',
+            steps: prev.steps.map((s) => {
+              if (s.id === 'generating') {
+                return {
+                  ...s,
+                  status: 'done',
+                  durationMs: s.startedAt ? now - s.startedAt : undefined,
+                };
+              }
+              if (s.id === 'finalize') {
+                return { ...s, status: 'active', label: 'Finalizing slides', startedAt: now };
+              }
+              return s;
+            }),
+          };
+        });
+
+        const { slides: dedupedSlides, removed } = dedupeAndSortClientSlides(
+          allSlides,
+          payload.deckType,
         );
-      }
+        if (dedupedSlides.length === 0) {
+          throw new Error(
+            'No readable questions or notes could be extracted. Please try clearer files.',
+          );
+        }
+
+        const finalTitle = deckTitle || `${detectedSubject || 'Lecture'} Practice Deck`;
+        const finalSubtitle = deckSubtitle || `${brandKit.classLabel} · ${brandKit.instituteName}`;
+        const finalSlides: Slide[] = [
+          {
+            id: `slide-${Date.now()}-title`,
+            layout: 'title',
+            kicker: `${detectedSubject || 'Course'} · ${dedupedSlides.length} Slides`,
+            title: finalTitle,
+            subtitle: finalSubtitle,
+            speakerNotes: `Auto-extracted from ${totalPages} source page(s).${
+              removed > 0 ? ` Removed ${removed} overlapping duplicate item(s).` : ''
+            }`,
+          },
+          ...dedupedSlides.map((s, idx) => ({ ...s, id: s.id || `slide-${Date.now()}-${idx + 1}` })),
+        ];
+
+        if (payload.includeSummary) {
+          const mcqList = dedupedSlides.filter(
+            (s) =>
+              (s.layout === 'mcq' ||
+                s.layout === 'mcq-bilingual' ||
+                s.layout === 'mcq-bilingual-stacked') &&
+              s.correctAnswer,
+          );
+          const summaryBullets =
+            mcqList.length > 0
+              ? [
+                  `Total items extracted: ${dedupedSlides.length}${
+                    removed > 0 ? ` (${removed} overlapping duplicates removed)` : ''
+                  }.`,
+                  ...Array.from({ length: Math.ceil(Math.min(mcqList.length, 40) / 8) }, (_, row) => {
+                    const slice = mcqList.slice(row * 8, row * 8 + 8);
+                    return slice
+                      .map((m, idx) => `Q${m.questionNumber ?? row * 8 + idx + 1}: ${m.correctAnswer}`)
+                      .join('  ·  ');
+                  }),
+                ]
+              : [
+                  `Extracted ${dedupedSlides.length} structured slides from ${totalPages} source page(s).`,
+                  'Review key concepts and formulas before presenting on the digital board.',
+                ];
+
+          finalSlides.push({
+            id: `slide-${Date.now()}-summary`,
+            layout: 'summary',
+            kicker: 'Session Recap',
+            title: mcqList.length > 0 ? 'Answer Key & Summary' : 'Key Takeaways',
+            subtitle: `${finalTitle} · ${mcqList.length > 0 ? `${mcqList.length} MCQs` : `${dedupedSlides.length} slides`}`,
+            bullets: summaryBullets.slice(0, 6),
+          });
+        }
+
+        const fixedTarget =
+          payload.slideCountHint !== 'auto' && payload.slideCountHint > 0
+            ? payload.slideCountHint
+            : null;
+        const outputSlides =
+          fixedTarget && finalSlides.length > fixedTarget
+            ? finalSlides.slice(0, fixedTarget)
+            : finalSlides;
+
+        data = {
+          deckTitle: finalTitle,
+          deckSubtitle: finalSubtitle,
+          subject: detectedSubject || brandKit.subject || 'General Studies',
+          extractedSummary: `Extracted ${dedupedSlides.length} unique slides across ${totalPages} page(s)${
+            removed > 0 ? ` (${removed} duplicates merged)` : ''
+          }.`,
+          slides: outputSlides,
+        };
+      } else {
+        const response = await fetch('/api/generate-deck-stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            images: payload.images.map((img) => ({ dataUrl: img.dataUrl, name: img.name })),
+            prompt: payload.prompt,
+            deckType: payload.deckType,
+            compilerTarget: payload.compilerTarget,
+            slideCountHint: payload.slideCountHint,
+            includeAnswers: payload.includeAnswers,
+            includeSummary: payload.includeSummary,
+            bilingualMcq: payload.bilingualMcq,
+            bilingualMcqLayout: payload.bilingualMcqLayout,
+            instituteName: brandKit.instituteName,
+            classLabel: brandKit.classLabel,
+            subject: brandKit.subject,
+          }),
+        });
+
+        if (!response.ok || !response.body) {
+          let detail = '';
+          try {
+            const text = await response.text();
+            if (text) {
+              try {
+                const parsed = JSON.parse(text) as { error?: string; message?: string };
+                detail = parsed.error || parsed.message || '';
+              } catch {
+                detail = '';
+              }
+            }
+          } catch {
+            detail = '';
+          }
+          if (detail) {
+            throw new Error(detail);
+          }
+          if (response.status === 404) {
+            throw new Error(
+              'Slide generation API endpoint was not found (HTTP 404). Redeploy the project with the latest api/index.ts and vercel.json files.',
+            );
+          }
+          if (response.status === 413) {
+            throw new Error(
+              'Uploaded file exceeds the serverless request size limit (HTTP 413). Please try a smaller or compressed file.',
+            );
+          }
+          throw new Error(
+            `Could not start slide generation stream (HTTP ${response.status}). Please verify GEMINI_API_KEY and redeploy.`,
+          );
+        }
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -521,25 +866,21 @@ export default function App() {
       }
       if (sseBuffer.trim()) processBlock(sseBuffer);
 
-      if (streamError) {
-        throw new Error(streamError);
-      }
-      if (!completedDeckData) {
-        const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-        throw new Error(
-          elapsedSec >= 55
-            ? 'The server reached Vercel’s 60s timeout before finishing. Please try again with fewer pages per batch.'
-            : 'The stream ended before the deck was completed. Please try again.',
-        );
-      }
+        if (streamError) {
+          throw new Error(streamError);
+        }
+        if (!completedDeckData) {
+          throw new Error('The stream ended before the deck was completed. Please try again.');
+        }
 
-      const data = completedDeckData as {
-        deckTitle: string;
-        deckSubtitle: string;
-        subject: string;
-        extractedSummary?: string;
-        slides: GeneratedDeck['slides'];
-      };
+        data = completedDeckData as {
+          deckTitle: string;
+          deckSubtitle: string;
+          subject: string;
+          extractedSummary?: string;
+          slides: GeneratedDeck['slides'];
+        };
+      }
 
       const now = new Date().toISOString();
       const newDeck: GeneratedDeck = {
