@@ -408,8 +408,26 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number) {
     return { stem: t, options: undefined };
   };
 
-  let questionTextVal = sanitizeString(raw.questionText, 600);
-  let options = normalizeOptions(raw.options);
+  const rawQuestionEn =
+    raw.questionText ??
+    raw.question ??
+    raw.stem ??
+    raw.question_text ??
+    raw.prompt ??
+    raw.body ??
+    '';
+  const rawQuestionHi =
+    raw.questionTextHi ??
+    raw.question_hi ??
+    raw.questionTextHindi ??
+    raw.hindiQuestion ??
+    raw.questionHi ??
+    '';
+  const rawOptionsEn = raw.options ?? raw.choices ?? raw.optionList ?? raw.optionsEn;
+  const rawOptionsHi = raw.optionsHi ?? raw.options_hi ?? raw.optionsHindi ?? raw.hindiOptions;
+
+  let questionTextVal = sanitizeString(rawQuestionEn, 1200);
+  let options = normalizeOptions(rawOptionsEn);
   if ((!options || options.length === 0) && questionTextVal) {
     const rescued = rescueEmbeddedOptions(questionTextVal);
     if (rescued.options) {
@@ -417,14 +435,26 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number) {
       options = rescued.options;
     }
   }
-  let questionTextHiVal = sanitizeString(raw.questionTextHi, 600);
-  let optionsHi = normalizeOptions(raw.optionsHi);
+  let questionTextHiVal = sanitizeString(rawQuestionHi, 1200);
+  let optionsHi = normalizeOptions(rawOptionsHi);
   if ((!optionsHi || optionsHi.length === 0) && questionTextHiVal) {
     const rescuedHi = rescueEmbeddedOptions(questionTextHiVal);
     if (rescuedHi.options) {
       questionTextHiVal = rescuedHi.stem;
       optionsHi = rescuedHi.options;
     }
+  }
+
+  // Cross-language mirror safeguards so neither half of a bilingual MCQ ever renders blank
+  if (!questionTextVal && questionTextHiVal) questionTextVal = questionTextHiVal;
+  if (!questionTextHiVal && questionTextVal && (layout === 'mcq-bilingual' || layout === 'mcq-bilingual-stacked')) {
+    questionTextHiVal = questionTextVal;
+  }
+  if ((!options || options.length === 0) && optionsHi && optionsHi.length > 0) {
+    options = optionsHi.map((o) => ({ ...o }));
+  }
+  if ((!optionsHi || optionsHi.length === 0) && options && options.length > 0 && (layout === 'mcq-bilingual' || layout === 'mcq-bilingual-stacked')) {
+    optionsHi = options.map((o) => ({ ...o }));
   }
 
   const steps = Array.isArray(raw.steps)
@@ -581,6 +611,87 @@ type ExtractionUnit =
   | { kind: 'image'; label: string; mimeType: string; base64: string }
   | { kind: 'pdf'; label: string; base64: string }
   | { kind: 'text'; label: string; text: string };
+
+function isMcqLayout(layout: string): boolean {
+  return layout === 'mcq' || layout === 'mcq-bilingual' || layout === 'mcq-bilingual-stacked';
+}
+
+function isMcqSlideIncomplete(slide: ReturnType<typeof normalizeSlide>): boolean {
+  if (!isMcqLayout(slide.layout)) return false;
+  const hasStem = Boolean((slide.questionText || '').trim() || (slide.questionTextHi || '').trim());
+  const enCount = (slide.options || []).filter((o) => (o?.text || '').trim().length > 0).length;
+  const hiCount = (slide.optionsHi || []).filter((o) => (o?.text || '').trim().length > 0).length;
+  return !hasStem || Math.max(enCount, hiCount) < 2;
+}
+
+async function repairIncompleteMcqSlide(
+  ai: GoogleGenAI,
+  incomplete: ReturnType<typeof normalizeSlide>,
+  units: ExtractionUnit[],
+  bilingualMcq: boolean,
+  bilingualLayoutName: 'mcq-bilingual' | 'mcq-bilingual-stacked',
+  includeAnswers: boolean,
+): Promise<ReturnType<typeof normalizeSlide>> {
+  const repairInput: Array<
+    | { type: 'image'; mime_type: string; data: string }
+    | { type: 'document'; mime_type: string; data: string }
+    | { type: 'text'; text: string }
+  > = [];
+  for (const u of units.slice(0, 3)) {
+    if (u.kind === 'image') {
+      repairInput.push({ type: 'image', mime_type: u.mimeType, data: u.base64 });
+    } else if (u.kind === 'pdf') {
+      repairInput.push({ type: 'document', mime_type: PDF_MIME, data: u.base64 });
+    } else {
+      repairInput.push({ type: 'text', text: u.text.slice(0, 4000) });
+    }
+  }
+  repairInput.push({
+    type: 'text',
+    text: `REPAIR TASK: A previous extraction left this MCQ slide BLANK or missing options:
+Title: ${incomplete.title}
+Question Number: ${incomplete.questionNumber ?? 'unknown'}
+Partial EN: ${incomplete.questionText || '(missing)'}
+Partial HI: ${incomplete.questionTextHi || '(missing)'}
+
+Re-read the attached page carefully and output the COMPLETE JSON for this exact question.
+- For "Match the Following" (List-I / List-II) questions: write the full question stem PLUS List-I items AND List-II items using "\\n" line breaks inside "questionText" (English) and "questionTextHi" (Hindi).
+- Put ALL 4 choices A, B, C, D in "options"${bilingualMcq ? ' AND "optionsHi"' : ''} (for Match the Following, put the 4 matching code combinations such as "1-(d), 2-(a), 3-(c), 4-(b)").
+- ${includeAnswers ? 'Include correctAnswer (A/B/C/D) and a concise explanation.' : 'Include a brief hint in explanation.'}
+- Return layout "${bilingualMcq ? bilingualLayoutName : 'mcq'}". Do NOT leave questionText or options empty.`,
+  });
+
+  try {
+    const res = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
+      ai.interactions.create({
+        model,
+        system_instruction:
+          'You recover missing question text and options A-D for a single MCQ slide. Always populate questionText, options (all 4 A-D), and for bilingual mode questionTextHi + optionsHi in crisp Unicode Devanagari.',
+        input: repairInput,
+        ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: SINGLE_SLIDE_SCHEMA,
+        },
+        store: false,
+      }),
+    );
+    const parsed = safeParseJsonObject(res.output_text || '');
+    if (!parsed) return incomplete;
+    const repaired = normalizeSlide(
+      {
+        ...parsed,
+        layout: bilingualMcq ? bilingualLayoutName : parsed.layout || incomplete.layout,
+        questionNumber: parsed.questionNumber ?? incomplete.questionNumber,
+      },
+      0,
+    );
+    return !isMcqSlideIncomplete(repaired) ? { ...repaired, id: incomplete.id } : incomplete;
+  } catch {
+    return incomplete;
+  }
+}
 
 function safeParseJsonObject(rawText: string): Record<string, unknown> | null {
   const trimmed = rawText.trim();
@@ -876,7 +987,7 @@ const app = express();
 2. Preserve the EXACT original language (keep Hindi/Devanagari as clean Unicode Devanagari, English as English) unless the teacher explicitly asks to translate.
 3. Put math formulas in valid LaTeX in the "formula" field (without outer $ delimiters). Never wrap text in markdown asterisks or #.
 4. ${fixedTarget ? `Target roughly ${fixedTarget} slides.` : 'AUTO MODE: Create as many slides as needed so EVERY SINGLE question and concept is included without skipping anything.'}
-5. Every "mcq" slide needs options A-D, questionNumber, questionText, ${includeAnswers ? 'correctAnswer, and explanation' : 'and a brief hint in explanation'}.
+5. Every "mcq" slide MUST include non-empty questionText, all 4 options A-D, questionNumber, ${includeAnswers ? 'correctAnswer, and explanation' : 'and a brief hint in explanation'}. For "Match the Following" (List-I / List-II) questions, include BOTH List-I and List-II lines separated by \\n inside questionText, and put the 4 matching code combinations inside options A-D. Never leave an MCQ slide blank or place answers only on a summary slide.
 6. ${includeSummary ? 'Include a concise final "summary" slide.' : ''}
 7. Deck format rule: ${getDeckTypeGuide(deckType)}`,
           input: inputContent,
@@ -1054,7 +1165,7 @@ CRITICAL RULES:
             bilingualMcq
               ? `use "layout": "${bilingualLayoutName}" with BOTH accurate Hindi (Unicode Devanagari in questionTextHi, optionsHi A-D, explanationHi) AND accurate English (questionText, options A-D, explanation). Translate cleanly if the source page only shows one language.`
               : 'use "layout": "mcq" with exact options A/B/C/D.'
-          } NEVER omit options — every MCQ MUST include all 4 options as [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}]. Preserve exact printed questionNumber and ${
+          } NEVER omit questionText or options — every MCQ MUST include a complete questionText AND all 4 options as [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}]. For "Match the Following" (List-I / List-II) questions, write BOTH List-I and List-II lines separated by \\n inside questionText / questionTextHi and put the 4 matching code combinations inside options / optionsHi A-D. NEVER put MCQ answers only in a summary slide. Preserve exact printed questionNumber and ${
             includeAnswers
               ? 'use the printed answer key (उत्तर) if shown or solve accurately for correctAnswer, with concise explanation'
               : 'include a short hint in explanation'
@@ -1154,6 +1265,24 @@ CRITICAL RULES:
             const pageSlides = rawSlides
               .map((s, idx) => normalizeSlide((s ?? {}) as Record<string, unknown>, allSlides.length + idx))
               .filter((s) => s.layout !== 'title' && s.layout !== 'summary');
+
+            for (let psIdx = 0; psIdx < pageSlides.length; psIdx++) {
+              let ps = pageSlides[psIdx];
+              if (bilingualMcq && ps.layout === 'mcq') {
+                ps = { ...ps, layout: bilingualLayoutName };
+              }
+              if (isMcqSlideIncomplete(ps)) {
+                ps = await repairIncompleteMcqSlide(
+                  ai,
+                  ps,
+                  [unit],
+                  bilingualMcq,
+                  bilingualLayoutName,
+                  includeAnswers,
+                );
+              }
+              pageSlides[psIdx] = ps;
+            }
 
             for (const ps of pageSlides) {
               allSlides.push(ps);
@@ -1312,7 +1441,7 @@ Rules:
         bilingualMcq
           ? `"layout": "${bilingualLayoutName}" with BOTH Hindi (questionTextHi, optionsHi A-D, explanationHi in crisp Unicode Devanagari) AND English (questionText, options A-D, explanation), translating accurately if source is single-language`
           : '"layout": "mcq" with options A, B, C, D and questionText'
-      }, NEVER omit options (always include all 4 options A–D), include questionNumber, and ${
+      }. NEVER omit questionText or options — every MCQ MUST have all 4 non-empty options A–D. For "Match the Following" (List-I / List-II) questions, include the full stem PLUS List-I and List-II lines separated by \\n inside questionText and questionTextHi, and put the 4 matching code combinations (e.g. "1-(d), 2-(a), 3-(c), 4-(b)") inside options and optionsHi A–D. NEVER leave an MCQ blank or put its answer only on the summary slide. Include questionNumber and ${
         includeAnswers ? 'correctAnswer and a clear explanation' : 'a brief hint in explanation'
       }.
 7. ${includeSummary ? 'Include a concise final "summary" slide.' : 'No final summary slide is strictly required.'}
@@ -1349,7 +1478,7 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
             model,
             system_instruction: systemInstruction,
             input: inputContent,
-            ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' } } : {}),
+            ...(allowThinkingConfig ? { generation_config: { thinking_level: 'medium' } } : {}),
             response_format: {
               type: 'text',
               mime_type: 'application/json',
@@ -1459,13 +1588,13 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
             jsonBuffer += ev.delta.text;
 
             const layoutMatches = jsonBuffer.match(
-              /"layout"\s*:\s*"(?:title|section|concept|formula|mcq|worked-example|summary)"/g,
+              /"layout"\s*:\s*"(?:title|section|concept|formula|mcq-bilingual-stacked|mcq-bilingual|mcq|worked-example|summary)"/g,
             );
             const slidesDetected = layoutMatches ? layoutMatches.length : 0;
 
             const titleMatches = Array.from(
               jsonBuffer.matchAll(
-                /"layout"\s*:\s*"(?:title|section|concept|formula|mcq|worked-example|summary)"[^{}]{0,220}?"title"\s*:\s*"([^"\\]{2,80})"/g,
+                /"layout"\s*:\s*"(?:title|section|concept|formula|mcq-bilingual-stacked|mcq-bilingual|mcq|worked-example|summary)"[^{}]{0,260}?"title"\s*:\s*"([^"\\]{2,80})"/g,
               ),
             );
             if (titleMatches.length > lastSeenTitleCount) {
@@ -1524,9 +1653,31 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
         return;
       }
 
-      const slides = rawSlides.map((s, idx) =>
-        normalizeSlide((s ?? {}) as Record<string, unknown>, idx),
-      );
+      const slides = rawSlides.map((s, idx) => {
+        const normalized = normalizeSlide((s ?? {}) as Record<string, unknown>, idx);
+        return bilingualMcq && normalized.layout === 'mcq'
+          ? { ...normalized, layout: bilingualLayoutName }
+          : normalized;
+      });
+
+      // Automatically repair any MCQ slide returned blank/without options (e.g. Match-the-Following)
+      for (let i = 0; i < slides.length; i++) {
+        if (isMcqSlideIncomplete(slides[i]) && !clientClosed) {
+          sendEvent('status', {
+            phase: 'finalize',
+            percent: 97,
+            headline: `Recovering complete text and options for Q${slides[i].questionNumber ?? i + 1}`,
+          });
+          slides[i] = await repairIncompleteMcqSlide(
+            ai,
+            slides[i],
+            units,
+            bilingualMcq,
+            bilingualLayoutName,
+            includeAnswers,
+          );
+        }
+      }
 
       sendEvent('complete', {
         deckTitle: sanitizeString(parsedJson.deckTitle, 180) || 'Untitled Lecture Deck',

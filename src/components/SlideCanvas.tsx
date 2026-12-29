@@ -1414,14 +1414,14 @@ export default function SlideCanvas({
                   हिन्दी
                 </div>
                 <p
-                  className={`shrink-0 ${
+                  className={`shrink-0 whitespace-pre-line ${
                     compact
                       ? 'text-[5.5px] leading-tight line-clamp-2 mb-0.5'
-                      : 'text-xs md:text-[13.5px] leading-snug line-clamp-3 mb-2 font-medium'
+                      : 'text-xs md:text-[13px] leading-snug line-clamp-6 mb-2 font-medium'
                   }`}
                   style={{ color: theme.text }}
                 >
-                  {slide.questionTextHi || slide.questionText || slide.subtitle}
+                  {slide.questionTextHi || slide.questionText || slide.subtitle || slide.bullets?.join('\n') || ''}
                 </p>
                 <div className={`flex flex-col ${compact ? 'gap-0.5' : 'gap-1.5'} mt-auto`}>
                   {(['A', 'B', 'C', 'D'] as const).map((lbl) => {
@@ -1478,14 +1478,14 @@ export default function SlideCanvas({
                   English
                 </div>
                 <p
-                  className={`shrink-0 ${
+                  className={`shrink-0 whitespace-pre-line ${
                     compact
                       ? 'text-[5.5px] leading-tight line-clamp-2 mb-0.5'
-                      : 'text-xs md:text-[13.5px] leading-snug line-clamp-3 mb-2 font-medium'
+                      : 'text-xs md:text-[13px] leading-snug line-clamp-6 mb-2 font-medium'
                   }`}
                   style={{ color: theme.text }}
                 >
-                  {slide.questionText || slide.subtitle || slide.questionTextHi}
+                  {slide.questionText || slide.subtitle || slide.questionTextHi || slide.bullets?.join('\n') || ''}
                 </p>
                 <div className={`flex flex-col ${compact ? 'gap-0.5' : 'gap-1.5'} mt-auto`}>
                   {(['A', 'B', 'C', 'D'] as const).map((lbl) => {
@@ -1644,20 +1644,20 @@ export default function SlideCanvas({
                   </div>
                   {/* First line: Hindi question */}
                   <h3
-                    className={`font-bold ${
-                      compact ? 'text-[5.8px] leading-tight line-clamp-2' : 'leading-[1.32] line-clamp-2'
+                    className={`font-bold whitespace-pre-line ${
+                      compact ? 'text-[5.8px] leading-tight line-clamp-2' : 'leading-[1.3] line-clamp-4'
                     }`}
-                    style={{ color: theme.text, fontFamily: theme.displayFont, fontSize: fs(17.5) }}
+                    style={{ color: theme.text, fontFamily: theme.displayFont, fontSize: fs(17) }}
                   >
-                    {hiStem || enStem}
+                    {hiStem || enStem || slide.title}
                   </h3>
                   {/* Second line: English question directly below Hindi */}
                   {showBothStems && (
                     <p
-                      className={`font-semibold ${
-                        compact ? 'text-[5px] leading-tight line-clamp-1 opacity-85' : 'leading-[1.3] line-clamp-2 opacity-90'
+                      className={`font-semibold whitespace-pre-line ${
+                        compact ? 'text-[5px] leading-tight line-clamp-1 opacity-85' : 'leading-[1.28] line-clamp-4 opacity-90'
                       }`}
-                      style={{ color: theme.text, fontFamily: theme.bodyFont, fontSize: fs(15.5) }}
+                      style={{ color: theme.text, fontFamily: theme.bodyFont, fontSize: fs(15) }}
                     >
                       {enStem}
                     </p>

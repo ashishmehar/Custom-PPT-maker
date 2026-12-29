@@ -753,22 +753,23 @@ export default function BuilderView({
               <div className="grid grid-cols-3 gap-1 p-1 bg-[#F1F5F9] rounded-lg">
                 {(
                   [
-                    { id: 'pptx', label: 'Direct PPTX' },
-                    { id: 'python-pptx', label: 'Python' },
-                    { id: 'latex-beamer', label: 'LaTeX Beamer' },
+                    { id: 'pptx', shortLabel: 'PPTX', label: 'Direct PPTX' },
+                    { id: 'python-pptx', shortLabel: 'Python', label: 'Python' },
+                    { id: 'latex-beamer', shortLabel: 'LaTeX', label: 'LaTeX Beamer' },
                   ] as const
                 ).map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => setCompilerTarget(item.id)}
-                    className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    className={`min-w-0 px-1.5 sm:px-2 py-1.5 text-[11px] sm:text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
                       compilerTarget === item.id
                         ? 'bg-white text-[#111827] shadow-sm'
                         : 'text-[#525B6C] hover:text-[#111827]'
                     }`}
                   >
-                    {item.label}
+                    <span className="sm:hidden">{item.shortLabel}</span>
+                    <span className="hidden sm:inline">{item.label}</span>
                   </button>
                 ))}
               </div>
