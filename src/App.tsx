@@ -525,7 +525,12 @@ export default function App() {
         throw new Error(streamError);
       }
       if (!completedDeckData) {
-        throw new Error('The stream ended before the deck was completed. Please try again.');
+        const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+        throw new Error(
+          elapsedSec >= 55
+            ? 'The server reached its 60s timeout while finalizing your deck. Please try again — retry requests normally finish in under 25 seconds.'
+            : 'The stream ended before the deck was completed. Please try again.',
+        );
       }
 
       const data = completedDeckData as {

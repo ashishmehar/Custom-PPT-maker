@@ -624,6 +624,8 @@ function isMcqSlideIncomplete(slide: ReturnType<typeof normalizeSlide>): boolean
   return !hasStem || Math.max(enCount, hiCount) < 2;
 }
 
+const SERVERLESS_REPAIR_BUDGET_MS = 40_000;
+
 async function repairIncompleteMcqSlide(
   ai: GoogleGenAI,
   incomplete: ReturnType<typeof normalizeSlide>,
@@ -631,13 +633,14 @@ async function repairIncompleteMcqSlide(
   bilingualMcq: boolean,
   bilingualLayoutName: 'mcq-bilingual' | 'mcq-bilingual-stacked',
   includeAnswers: boolean,
+  timeoutMs = 12_000,
 ): Promise<ReturnType<typeof normalizeSlide>> {
   const repairInput: Array<
     | { type: 'image'; mime_type: string; data: string }
     | { type: 'document'; mime_type: string; data: string }
     | { type: 'text'; text: string }
   > = [];
-  for (const u of units.slice(0, 3)) {
+  for (const u of units.slice(0, 2)) {
     if (u.kind === 'image') {
       repairInput.push({ type: 'image', mime_type: u.mimeType, data: u.base64 });
     } else if (u.kind === 'pdf') {
@@ -654,29 +657,32 @@ Question Number: ${incomplete.questionNumber ?? 'unknown'}
 Partial EN: ${incomplete.questionText || '(missing)'}
 Partial HI: ${incomplete.questionTextHi || '(missing)'}
 
-Re-read the attached page carefully and output the COMPLETE JSON for this exact question.
-- For "Match the Following" (List-I / List-II) questions: write the full question stem PLUS List-I items AND List-II items using "\\n" line breaks inside "questionText" (English) and "questionTextHi" (Hindi).
-- Put ALL 4 choices A, B, C, D in "options"${bilingualMcq ? ' AND "optionsHi"' : ''} (for Match the Following, put the 4 matching code combinations such as "1-(d), 2-(a), 3-(c), 4-(b)").
+Re-read the attached page and output the COMPLETE JSON for this exact question.
+- For "Match the Following" (List-I / List-II): write the stem PLUS List-I and List-II lines using "\\n" inside "questionText" (English) and "questionTextHi" (Hindi).
+- Put ALL 4 choices A, B, C, D in "options"${bilingualMcq ? ' AND "optionsHi"' : ''}.
 - ${includeAnswers ? 'Include correctAnswer (A/B/C/D) and a concise explanation.' : 'Include a brief hint in explanation.'}
 - Return layout "${bilingualMcq ? bilingualLayoutName : 'mcq'}". Do NOT leave questionText or options empty.`,
   });
 
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
-    const res = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
-      ai.interactions.create({
-        model,
-        system_instruction:
-          'You recover missing question text and options A-D for a single MCQ slide. Always populate questionText, options (all 4 A-D), and for bilingual mode questionTextHi + optionsHi in crisp Unicode Devanagari.',
-        input: repairInput,
-        ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: SINGLE_SLIDE_SCHEMA,
-        },
-        store: false,
-      }),
-    );
+    const fastCall = ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      system_instruction:
+        'You recover missing question text and options A-D for a single MCQ slide quickly. Always populate questionText, options (all 4 A-D), and for bilingual mode questionTextHi + optionsHi in crisp Unicode Devanagari.',
+      input: repairInput,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: SINGLE_SLIDE_SCHEMA,
+      },
+      store: false,
+    });
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), Math.max(3000, timeoutMs));
+    });
+    const res = await Promise.race([fastCall.catch(() => null), timeoutPromise]);
+    if (!res) return incomplete;
     const parsed = safeParseJsonObject(res.output_text || '');
     if (!parsed) return incomplete;
     const repaired = normalizeSlide(
@@ -690,6 +696,8 @@ Re-read the attached page carefully and output the COMPLETE JSON for this exact 
     return !isMcqSlideIncomplete(repaired) ? { ...repaired, id: incomplete.id } : incomplete;
   } catch {
     return incomplete;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -1057,6 +1065,7 @@ const app = express();
     };
 
     try {
+      const requestStartedAt = Date.now();
       const body = (req.body ?? {}) as Record<string, unknown>;
       const prompt = sanitizeString(body.prompt, 2500);
       const rawDeckType = sanitizeString(body.deckType, 40);
@@ -1271,7 +1280,14 @@ CRITICAL RULES:
               if (bilingualMcq && ps.layout === 'mcq') {
                 ps = { ...ps, layout: bilingualLayoutName };
               }
-              if (isMcqSlideIncomplete(ps)) {
+              if (
+                isMcqSlideIncomplete(ps) &&
+                Date.now() - requestStartedAt < SERVERLESS_REPAIR_BUDGET_MS
+              ) {
+                const remainingBudget = Math.min(
+                  12_000,
+                  Math.max(4_000, 48_000 - (Date.now() - requestStartedAt)),
+                );
                 ps = await repairIncompleteMcqSlide(
                   ai,
                   ps,
@@ -1279,6 +1295,7 @@ CRITICAL RULES:
                   bilingualMcq,
                   bilingualLayoutName,
                   includeAnswers,
+                  remainingBudget,
                 );
               }
               pageSlides[psIdx] = ps;
@@ -1478,7 +1495,7 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
             model,
             system_instruction: systemInstruction,
             input: inputContent,
-            ...(allowThinkingConfig ? { generation_config: { thinking_level: 'medium' } } : {}),
+            ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' } } : {}),
             response_format: {
               type: 'text',
               mime_type: 'application/json',
@@ -1660,9 +1677,12 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
           : normalized;
       });
 
-      // Automatically repair any MCQ slide returned blank/without options (e.g. Match-the-Following)
+      // Automatically repair any incomplete MCQ slide only when enough serverless time remains
       for (let i = 0; i < slides.length; i++) {
+        const elapsed = Date.now() - requestStartedAt;
+        if (elapsed >= SERVERLESS_REPAIR_BUDGET_MS) break;
         if (isMcqSlideIncomplete(slides[i]) && !clientClosed) {
+          const remainingBudget = Math.min(12_000, Math.max(4_000, 48_000 - elapsed));
           sendEvent('status', {
             phase: 'finalize',
             percent: 97,
@@ -1675,6 +1695,7 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
             bilingualMcq,
             bilingualLayoutName,
             includeAnswers,
+            remainingBudget,
           );
         }
       }
