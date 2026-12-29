@@ -146,12 +146,14 @@ function SlideChartView({
   const maxVal = Math.max(1, ...series.map((d) => Math.max(0, d.value)));
   const unit = chart.unit || '';
 
-  if (chart.type === 'pie') {
-    const total = Math.max(1, series.reduce((sum, d) => sum + Math.max(0, d.value), 0));
+  if (chart.type === 'pie' || chart.type === 'donut') {
+    const isDonut = chart.type === 'donut';
+    const rawTotal = series.reduce((sum, d) => sum + Math.max(0, d.value), 0);
+    const total = Math.max(1, rawTotal);
     let runningAngle = -Math.PI / 2;
     const cx = 110;
     const cy = 110;
-    const r = 82;
+    const r = 84;
     const slices = series.map((item, idx) => {
       const val = Math.max(0, item.value);
       const frac = val / total;
@@ -184,9 +186,34 @@ function SlideChartView({
       >
         <svg viewBox="0 0 220 220" className={compact ? 'h-12 w-12 shrink-0' : 'h-48 w-48 shrink-0'}>
           {slices.map((sl, i) => (
-            <path key={i} d={sl.d} fill={sl.color} stroke={surface} strokeWidth="2" />
+            <path key={i} d={sl.d} fill={sl.color} stroke={surface} strokeWidth="2.5" />
           ))}
-          <circle cx={cx} cy={cy} r="38" fill={surface} />
+          <circle cx={cx} cy={cy} r={isDonut ? '50' : '0'} fill={surface} />
+          {isDonut && !compact && (
+            <>
+              <text
+                x={cx}
+                y={cy - 4}
+                textAnchor="middle"
+                fontSize="24"
+                fontWeight="700"
+                fill={text}
+              >
+                {Number.isInteger(rawTotal) ? rawTotal : rawTotal.toFixed(1)}
+                {unit}
+              </text>
+              <text
+                x={cx}
+                y={cy + 16}
+                textAnchor="middle"
+                fontSize="10.5"
+                fontWeight="600"
+                fill={muted}
+              >
+                TOTAL
+              </text>
+            </>
+          )}
         </svg>
         {!compact && (
           <div className="space-y-2.5 min-w-[200px]">
@@ -246,7 +273,8 @@ function SlideChartView({
     );
   }
 
-  if (chart.type === 'line') {
+  if (chart.type === 'line' || chart.type === 'area') {
+    const isArea = chart.type === 'area';
     const w = 680;
     const h = 230;
     const padL = 44;
@@ -262,6 +290,7 @@ function SlideChartView({
     });
     const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
     const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${padT + plotH} L ${pts[0].x.toFixed(1)} ${padT + plotH} Z`;
+    const gradId = `area-grad-${primary.replace(/[^a-zA-Z0-9]/g, '')}`;
 
     return (
       <div
@@ -271,6 +300,12 @@ function SlideChartView({
         style={{ backgroundColor: surface, borderColor: border }}
       >
         <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-full">
+          <defs>
+            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={primary} stopOpacity={isArea ? '0.38' : '0.14'} />
+              <stop offset="100%" stopColor={primary} stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
           {[0, 0.5, 1].map((t) => {
             const gy = padT + plotH * (1 - t);
             return (
@@ -284,8 +319,8 @@ function SlideChartView({
               </g>
             );
           })}
-          <path d={areaPath} fill={primary} fillOpacity="0.1" />
-          <path d={linePath} fill="none" stroke={primary} strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={areaPath} fill={`url(#${gradId})`} />
+          <path d={linePath} fill="none" stroke={primary} strokeWidth={isArea ? '3.8' : '3.2'} strokeLinecap="round" strokeLinejoin="round" />
           {pts.map((p, idx) => (
             <g key={idx}>
               <circle cx={p.x} cy={p.y} r="5.5" fill={accent} stroke={surface} strokeWidth="2" />
@@ -918,6 +953,287 @@ export default function SlideCanvas({
             </div>
           </div>
         )}
+
+        {/* Timeline Layout */}
+        {slide.layout === 'timeline' && (() => {
+          const items = (slide.timelineItems && slide.timelineItems.length > 0
+            ? slide.timelineItems
+            : [
+                { label: 'Phase 1', title: 'Introduction', body: 'Core idea and background context.' },
+                { label: 'Phase 2', title: 'Development', body: 'Key milestone or transformation.' },
+                { label: 'Phase 3', title: 'Outcome', body: 'Final impact and exam takeaway.' },
+              ]
+          ).slice(0, compact ? 4 : 5);
+          return (
+            <div className="flex flex-col h-full justify-between">
+              <SlideHeader
+                kicker={slide.kicker || 'Timeline'}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+              />
+              <div className={`relative w-full my-auto ${compact ? 'pt-2' : 'pt-8 pb-2'}`}>
+                {/* Horizontal connector line */}
+                <div
+                  className={compact ? 'absolute left-2 right-2 top-[13px] h-[1.5px]' : 'absolute left-6 right-6 top-[56px] h-[3px] rounded-full'}
+                  style={{ backgroundColor: theme.surfaceBorder }}
+                />
+                <div
+                  className={`relative grid ${compact ? 'gap-1' : 'gap-4'}`}
+                  style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
+                >
+                  {items.map((item, idx) => {
+                    const nodeColor = idx % 2 === 0 ? theme.slideAccent : theme.secondaryAccent;
+                    return (
+                      <div key={idx} className="flex flex-col items-center text-center min-w-0">
+                        <div
+                          className={`rounded-full flex items-center justify-center font-bold tabular-nums border-2 shrink-0 ${
+                            compact ? 'h-3.5 w-3.5 text-[4.5px] mb-0.5' : 'h-12 w-12 text-xs mb-3.5 shadow-sm'
+                          }`}
+                          style={{
+                            backgroundColor: nodeColor,
+                            borderColor: theme.bg,
+                            color: '#FFFFFF',
+                          }}
+                        >
+                          {compact ? idx + 1 : item.label.length <= 6 ? item.label : `0${idx + 1}`}
+                        </div>
+                        <div
+                          className={`rounded-xl border w-full flex-1 flex flex-col justify-start ${
+                            compact ? 'p-1' : 'p-4 text-left'
+                          }`}
+                          style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+                        >
+                          {!compact && (
+                            <div
+                              className="text-[11px] font-bold uppercase tracking-wider mb-1"
+                              style={{ color: nodeColor }}
+                            >
+                              {item.label}
+                            </div>
+                          )}
+                          <div
+                            className={compact ? 'text-[5px] font-bold truncate' : 'font-bold leading-snug mb-1.5'}
+                            style={{ color: theme.text, fontFamily: theme.displayFont, fontSize: fs(14.5) }}
+                          >
+                            {item.title}
+                          </div>
+                          {!compact && item.body && (
+                            <p
+                              className="leading-snug line-clamp-4"
+                              style={{ color: theme.textMuted, fontSize: fs(12.2) }}
+                            >
+                              {item.body}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              {slide.callout && !compact && (
+                <div
+                  className="px-4 py-2 rounded-xl border text-xs md:text-sm font-medium shrink-0"
+                  style={{
+                    backgroundColor: theme.calloutBg,
+                    borderColor: theme.calloutBorder,
+                    color: theme.calloutText,
+                  }}
+                >
+                  {slide.callout}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* KPI / Key Stats Grid Layout */}
+        {slide.layout === 'kpi-grid' && (() => {
+          const stats = (slide.stats && slide.stats.length > 0
+            ? slide.stats
+            : [
+                { value: '9.8 m/s²', label: 'Gravity (g)', detail: 'Standard Earth surface value' },
+                { value: '3×10⁸', label: 'Speed of Light', detail: 'Meters per second in vacuum' },
+                { value: '6.02×10²³', label: 'Avogadro No.', detail: 'Particles per mole' },
+              ]
+          ).slice(0, 4);
+          const cols = stats.length === 4 ? 'grid-cols-4' : stats.length === 2 ? 'grid-cols-2' : 'grid-cols-3';
+          return (
+            <div className="flex flex-col h-full justify-between">
+              <SlideHeader
+                kicker={slide.kicker || 'Key Figures'}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+              />
+              <div className={`grid ${cols} items-stretch my-auto ${compact ? 'gap-1 pt-1' : 'gap-5 pt-4 pb-2'}`}>
+                {stats.map((st, idx) => {
+                  const accentCol = idx % 2 === 0 ? theme.slideAccent : theme.secondaryAccent;
+                  return (
+                    <div
+                      key={idx}
+                      className={`border flex flex-col justify-between ${
+                        compact ? 'rounded p-1.5' : 'rounded-2xl p-6 min-h-[190px]'
+                      }`}
+                      style={{
+                        backgroundColor: theme.surface,
+                        borderColor: theme.surfaceBorder,
+                        borderTopWidth: compact ? '2px' : '4px',
+                        borderTopColor: accentCol,
+                      }}
+                    >
+                      <div
+                        className={`font-extrabold tabular-nums tracking-tight leading-none ${
+                          compact ? 'text-[8px] truncate' : ''
+                        }`}
+                        style={{
+                          color: accentCol,
+                          fontFamily: theme.displayFont,
+                          fontSize: fs(stats.length === 4 ? 30 : 38),
+                        }}
+                      >
+                        {st.value}
+                      </div>
+                      <div className={compact ? 'mt-0.5' : 'mt-4'}>
+                        <div
+                          className={`font-bold leading-snug ${compact ? 'text-[5.5px] truncate' : ''}`}
+                          style={{ color: theme.text, fontSize: fs(15) }}
+                        >
+                          {st.label}
+                        </div>
+                        {!compact && st.detail && (
+                          <p
+                            className="mt-1.5 leading-snug line-clamp-3"
+                            style={{ color: theme.textMuted, fontSize: fs(12.5) }}
+                          >
+                            {st.detail}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {slide.callout && !compact && (
+                <div
+                  className="px-4 py-2 rounded-xl border text-xs md:text-sm font-medium shrink-0"
+                  style={{
+                    backgroundColor: theme.calloutBg,
+                    borderColor: theme.calloutBorder,
+                    color: theme.calloutText,
+                  }}
+                >
+                  {slide.callout}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Process Flow / Connected Diagram Layout */}
+        {slide.layout === 'process-flow' && (() => {
+          const steps = (slide.flowSteps && slide.flowSteps.length > 0
+            ? slide.flowSteps
+            : [
+                { badge: '1', title: 'Input', detail: 'Identify given data and terms' },
+                { badge: '2', title: 'Process', detail: 'Apply rule or formula cleanly' },
+                { badge: '3', title: 'Output', detail: 'Verify unit and final answer' },
+              ]
+          ).slice(0, compact ? 4 : 5);
+          return (
+            <div className="flex flex-col h-full justify-between">
+              <SlideHeader
+                kicker={slide.kicker || 'Process Flow'}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+              />
+              <div className={`flex items-stretch justify-between w-full my-auto ${compact ? 'gap-0.5 pt-1' : 'gap-2.5 pt-4 pb-2'}`}>
+                {steps.map((st, idx) => {
+                  const accentCol = idx % 2 === 0 ? theme.slideAccent : theme.secondaryAccent;
+                  return (
+                    <div key={idx} className="flex items-center flex-1 min-w-0">
+                      <div
+                        className={`flex-1 h-full border flex flex-col justify-start min-w-0 ${
+                          compact ? 'rounded p-1' : 'rounded-2xl p-4 min-h-[175px]'
+                        }`}
+                        style={{ backgroundColor: theme.surface, borderColor: theme.surfaceBorder }}
+                      >
+                        <div
+                          className={`rounded-lg inline-flex items-center justify-center font-bold tabular-nums shrink-0 ${
+                            compact ? 'h-3 w-3 text-[4.5px] mb-0.5' : 'h-8 min-w-[32px] px-2 text-xs mb-3'
+                          }`}
+                          style={{ backgroundColor: accentCol, color: '#FFFFFF' }}
+                        >
+                          {st.badge || String(idx + 1)}
+                        </div>
+                        <div
+                          className={`font-bold leading-snug ${compact ? 'text-[5.5px] truncate' : 'mb-1.5'}`}
+                          style={{ color: theme.text, fontFamily: theme.displayFont, fontSize: fs(15) }}
+                        >
+                          {st.title}
+                        </div>
+                        {!compact && st.detail && (
+                          <p
+                            className="leading-snug line-clamp-4"
+                            style={{ color: theme.textMuted, fontSize: fs(12.2) }}
+                          >
+                            {st.detail}
+                          </p>
+                        )}
+                      </div>
+                      {idx < steps.length - 1 && (
+                        <div
+                          className={`shrink-0 font-bold select-none ${compact ? 'px-0.5 text-[6px]' : 'px-1.5 text-xl'}`}
+                          style={{ color: theme.slideAccent }}
+                        >
+                          →
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {slide.callout && !compact && (
+                <div
+                  className="px-4 py-2 rounded-xl border text-xs md:text-sm font-medium shrink-0"
+                  style={{
+                    backgroundColor: theme.calloutBg,
+                    borderColor: theme.calloutBorder,
+                    color: theme.calloutText,
+                  }}
+                >
+                  {slide.callout}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Layout H: Image + Text */}
         {slide.layout === 'image-text' && (

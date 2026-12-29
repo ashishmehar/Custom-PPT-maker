@@ -104,6 +104,103 @@ ${steps}
 \\end{frame}`;
       }
 
+      if (slide.layout === 'table' && slide.tableHeaders && slide.tableRows) {
+        const cols = slide.tableHeaders.map(() => 'l').join(' | ');
+        const header = slide.tableHeaders.map((h) => `\\textbf{${escapeLatex(h)}}`).join(' & ');
+        const rows = slide.tableRows
+          .map((r) => r.map((c) => escapeLatex(c)).join(' & ') + ' \\\\ \\hline')
+          .join('\n    ');
+        return `% --- Slide ${idx + 1}: Table ---
+\\begin{frame}{${escapeLatex(slide.title)}}
+  \\begin{center}
+    \\small
+    \\begin{tabular}{|${cols}|}
+    \\hline
+    ${header} \\\\ \\hline
+    ${rows}
+    \\end{tabular}
+  \\end{center}
+  ${slide.tableNote ? `{\\footnotesize\\color{BrandMuted} ${escapeLatex(slide.tableNote)}}` : ''}
+\\end{frame}`;
+      }
+
+      if (slide.layout === 'chart' && slide.chartData) {
+        const rows = slide.chartData.series
+          .map((pt) => `${escapeLatex(pt.label)} & ${pt.value}${escapeLatex(slide.chartData?.unit || '')} \\\\`)
+          .join('\n    ');
+        return `% --- Slide ${idx + 1}: Chart (${slide.chartData.type}) ---
+\\begin{frame}{${escapeLatex(slide.title)}}
+  {\\small\\color{BrandMuted} Chart type: ${escapeLatex(slide.chartData.type)}}\\\\[0.5em]
+  \\begin{tabular}{lr}
+    \\textbf{Label} & \\textbf{Value} \\\\ \\hline
+    ${rows}
+  \\end{tabular}
+  ${slide.chartData.sourceNote ? `\\\\[0.6em]{\\footnotesize\\color{BrandMuted} ${escapeLatex(slide.chartData.sourceNote)}}` : ''}
+\\end{frame}`;
+      }
+
+      if (slide.layout === 'comparison') {
+        const leftItems = (slide.comparisonLeft?.items || []).map((it) => `      \\item ${escapeLatex(it)}`).join('\n');
+        const rightItems = (slide.comparisonRight?.items || []).map((it) => `      \\item ${escapeLatex(it)}`).join('\n');
+        return `% --- Slide ${idx + 1}: Comparison ---
+\\begin{frame}{${escapeLatex(slide.title)}}
+  \\begin{columns}[T]
+    \\begin{column}{0.48\\textwidth}
+      \\begin{block}{${escapeLatex(slide.comparisonLeft?.title || 'Group A')}}
+        \\begin{itemize}
+${leftItems}
+        \\end{itemize}
+      \\end{block}
+    \\end{column}
+    \\begin{column}{0.48\\textwidth}
+      \\begin{alertblock}{${escapeLatex(slide.comparisonRight?.title || 'Group B')}}
+        \\begin{itemize}
+${rightItems}
+        \\end{itemize}
+      \\end{alertblock}
+    \\end{column}
+  \\end{columns}
+\\end{frame}`;
+      }
+
+      if (slide.layout === 'timeline' && slide.timelineItems) {
+        const items = slide.timelineItems
+          .map((t) => `  \\item[\\textbf{${escapeLatex(t.label)}}] \\textbf{${escapeLatex(t.title)}}${t.body ? ` --- ${escapeLatex(t.body)}` : ''}`)
+          .join('\n');
+        return `% --- Slide ${idx + 1}: Timeline ---
+\\begin{frame}{${escapeLatex(slide.title)}}
+  \\begin{description}
+${items}
+  \\end{description}
+\\end{frame}`;
+      }
+
+      if (slide.layout === 'kpi-grid' && slide.stats) {
+        const cols = slide.stats.slice(0, 4);
+        const width = (0.94 / Math.max(1, cols.length)).toFixed(2);
+        const blocks = cols
+          .map((st) => `    \\begin{column}{${width}\\textwidth}\n      \\begin{block}{${escapeLatex(st.label)}}\n        {\\Large\\bfseries ${escapeLatex(st.value)}}\\\\ ${escapeLatex(st.detail || '')}\n      \\end{block}\n    \\end{column}`)
+          .join('\n');
+        return `% --- Slide ${idx + 1}: KPI Stats ---
+\\begin{frame}{${escapeLatex(slide.title)}}
+  \\begin{columns}[T]
+${blocks}
+  \\end{columns}
+\\end{frame}`;
+      }
+
+      if (slide.layout === 'process-flow' && slide.flowSteps) {
+        const steps = slide.flowSteps
+          .map((st, i) => `  \\item \\textbf{${escapeLatex(st.badge || String(i + 1))}. ${escapeLatex(st.title)}}${st.detail ? ` --- ${escapeLatex(st.detail)}` : ''}`)
+          .join('\n');
+        return `% --- Slide ${idx + 1}: Process Flow ---
+\\begin{frame}{${escapeLatex(slide.title)}}
+  \\begin{enumerate}
+${steps}
+  \\end{enumerate}
+\\end{frame}`;
+      }
+
       const bullets = (slide.bullets || [])
         .map((b) => `    \\item ${escapeLatex(b)}`)
         .join('\n');
@@ -218,6 +315,15 @@ export function generatePythonPptx(deck: GeneratedDeck): string {
       examTag: s.examTag || '',
       difficulty: s.difficulty || '',
       steps: s.steps || [],
+      cards: s.cards || [],
+      tableHeaders: s.tableHeaders || [],
+      tableRows: s.tableRows || [],
+      chartData: s.chartData || null,
+      comparisonLeft: s.comparisonLeft || null,
+      comparisonRight: s.comparisonRight || null,
+      timelineItems: s.timelineItems || [],
+      stats: s.stats || [],
+      flowSteps: s.flowSteps || [],
       callout: s.callout || '',
       speakerNotes: s.speakerNotes || '',
     })),

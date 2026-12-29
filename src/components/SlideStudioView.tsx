@@ -40,6 +40,9 @@ const LAYOUT_OPTIONS: Array<{ value: SlideLayout; label: string }> = [
   { value: 'card-grid-4', label: 'F · Four-Card Grid' },
   { value: 'table', label: 'G · Table / Data' },
   { value: 'chart', label: 'Chart / Graph' },
+  { value: 'timeline', label: 'Timeline / Milestones' },
+  { value: 'kpi-grid', label: 'KPI / Key Stats' },
+  { value: 'process-flow', label: 'Process Flow / Diagram' },
   { value: 'image-text', label: 'H · Image + Text' },
   { value: 'quote', label: 'I · Quote / Takeaway' },
   { value: 'comparison', label: 'J · Comparison' },
@@ -282,6 +285,47 @@ export default function SlideStudioView({
           ],
           sourceNote: 'Replace values with your real dataset.',
         },
+      };
+    }
+    if (layout === 'timeline') {
+      return {
+        id,
+        layout,
+        kicker: 'Timeline',
+        title: 'Key Milestones & Sequence',
+        timelineItems: [
+          { label: 'Phase 1', title: 'Origin', body: 'Initial background and starting point.' },
+          { label: 'Phase 2', title: 'Expansion', body: 'Major turning point or development.' },
+          { label: 'Phase 3', title: 'Breakthrough', body: 'Core discovery or reform.' },
+          { label: 'Phase 4', title: 'Outcome', body: 'Long-term impact and exam takeaway.' },
+        ],
+      };
+    }
+    if (layout === 'kpi-grid') {
+      return {
+        id,
+        layout,
+        kicker: 'Key Figures',
+        title: 'Important Constants & Metrics',
+        stats: [
+          { value: '9.8 m/s²', label: 'Gravity (g)', detail: 'Acceleration near Earth surface' },
+          { value: '3×10⁸', label: 'Speed of Light', detail: 'Meters per second in vacuum' },
+          { value: '6.02×10²³', label: 'Avogadro No.', detail: 'Particles per single mole' },
+        ],
+      };
+    }
+    if (layout === 'process-flow') {
+      return {
+        id,
+        layout,
+        kicker: 'Process Flow',
+        title: 'Step-by-Step Mechanism',
+        flowSteps: [
+          { badge: '1', title: 'Input', detail: 'Identify given data and conditions.' },
+          { badge: '2', title: 'Transform', detail: 'Apply the governing law or formula.' },
+          { badge: '3', title: 'Verify', detail: 'Check units, signs, and constraints.' },
+          { badge: '4', title: 'Output', detail: 'State the final conclusion clearly.' },
+        ],
       };
     }
     if (layout === 'image-text') {
@@ -1490,7 +1534,13 @@ export default function SlideStudioView({
                             onChange={(e) =>
                               updateSlide(safeIndex, {
                                 chartData: {
-                                  type: e.target.value as 'bar' | 'horizontal-bar' | 'line' | 'pie',
+                                  type: e.target.value as
+                                    | 'bar'
+                                    | 'horizontal-bar'
+                                    | 'line'
+                                    | 'area'
+                                    | 'pie'
+                                    | 'donut',
                                   unit: currentSlide.chartData?.unit,
                                   series: currentSlide.chartData?.series || [
                                     { label: 'A', value: 40 },
@@ -1505,7 +1555,9 @@ export default function SlideStudioView({
                             <option value="bar">Bar chart</option>
                             <option value="horizontal-bar">Horizontal bar</option>
                             <option value="line">Line graph</option>
-                            <option value="pie">Pie / Donut</option>
+                            <option value="area">Area graph</option>
+                            <option value="pie">Pie chart</option>
+                            <option value="donut">Donut chart</option>
                           </select>
                         </div>
                         <div>
@@ -1776,6 +1828,96 @@ export default function SlideStudioView({
                           className="w-full rounded border border-[#D4DAE3] bg-white px-2 py-1 text-xs"
                         />
                       </div>
+                    </div>
+                  )}
+
+                  {currentSlide.layout === 'timeline' && (
+                    <div>
+                      <label className="block font-medium text-[#525B6C] mb-1">
+                        Timeline events (Label | Title | Detail, one per line)
+                      </label>
+                      <textarea
+                        rows={5}
+                        value={(currentSlide.timelineItems || [])
+                          .map((t) => `${t.label} | ${t.title} | ${t.body || ''}`)
+                          .join('\n')}
+                        onChange={(e) => {
+                          const parsed = e.target.value
+                            .split('\n')
+                            .map((line) => line.trim())
+                            .filter(Boolean)
+                            .map((line, i) => {
+                              const [label, title, ...rest] = line.split('|');
+                              return {
+                                label: (label || `Step ${i + 1}`).trim(),
+                                title: (title || '').trim() || `Milestone ${i + 1}`,
+                                body: rest.join('|').trim() || undefined,
+                              };
+                            });
+                          updateSlide(safeIndex, { timelineItems: parsed });
+                        }}
+                        className="w-full rounded-lg border border-[#D4DAE3] px-3 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                  )}
+
+                  {currentSlide.layout === 'kpi-grid' && (
+                    <div>
+                      <label className="block font-medium text-[#525B6C] mb-1">
+                        KPI stats (Value | Label | Detail, one per line)
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={(currentSlide.stats || [])
+                          .map((st) => `${st.value} | ${st.label} | ${st.detail || ''}`)
+                          .join('\n')}
+                        onChange={(e) => {
+                          const parsed = e.target.value
+                            .split('\n')
+                            .map((line) => line.trim())
+                            .filter(Boolean)
+                            .map((line) => {
+                              const [value, label, ...rest] = line.split('|');
+                              return {
+                                value: (value || '0').trim(),
+                                label: (label || 'Metric').trim(),
+                                detail: rest.join('|').trim() || undefined,
+                              };
+                            });
+                          updateSlide(safeIndex, { stats: parsed });
+                        }}
+                        className="w-full rounded-lg border border-[#D4DAE3] px-3 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                  )}
+
+                  {currentSlide.layout === 'process-flow' && (
+                    <div>
+                      <label className="block font-medium text-[#525B6C] mb-1">
+                        Flow steps (Badge | Title | Detail, one per line)
+                      </label>
+                      <textarea
+                        rows={5}
+                        value={(currentSlide.flowSteps || [])
+                          .map((fs, i) => `${fs.badge || i + 1} | ${fs.title} | ${fs.detail || ''}`)
+                          .join('\n')}
+                        onChange={(e) => {
+                          const parsed = e.target.value
+                            .split('\n')
+                            .map((line) => line.trim())
+                            .filter(Boolean)
+                            .map((line, i) => {
+                              const [badge, title, ...rest] = line.split('|');
+                              return {
+                                badge: (badge || String(i + 1)).trim(),
+                                title: (title || `Step ${i + 1}`).trim(),
+                                detail: rest.join('|').trim() || undefined,
+                              };
+                            });
+                          updateSlide(safeIndex, { flowSteps: parsed });
+                        }}
+                        className="w-full rounded-lg border border-[#D4DAE3] px-3 py-1.5 text-xs font-mono"
+                      />
                     </div>
                   )}
 

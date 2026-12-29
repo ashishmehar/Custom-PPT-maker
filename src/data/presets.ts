@@ -146,25 +146,25 @@ export const DECK_TYPE_OPTIONS: Array<{
   {
     id: 'notes',
     label: 'Lecture Notes Deck',
-    description: 'Structured theory, crisp bullet points, formula highlights, and key takeaways.',
+    description: 'Rich theory with auto-selected tables, charts, timelines, process flows, comparisons, and formulas.',
     bestFor: 'Chapter teaching',
   },
   {
     id: 'hybrid',
     label: 'Concept + Quiz Hybrid',
-    description: 'Core concept and formula slides paired directly with practice MCQs.',
+    description: 'Visual concept slides (tables, charts, diagrams, formulas) paired directly with practice MCQs.',
     bestFor: 'Live digital board classes',
   },
   {
     id: 'revision',
     label: 'Revision Summary',
-    description: 'High-yield rapid recap slides with formula sheets and common exam traps.',
+    description: 'High-yield rapid recap with KPI stat cards, cheat-sheet tables, charts, timelines, and exam traps.',
     bestFor: 'One-shot marathons',
   },
   {
     id: 'worked-examples',
     label: 'Worked Examples',
-    description: 'Step-by-step numerical derivations with clearly highlighted final answers.',
+    description: 'Step-by-step derivations with process-flow strategies, data tables/charts, and highlighted answers.',
     bestFor: 'Physics, Math & Chem',
   },
 ];

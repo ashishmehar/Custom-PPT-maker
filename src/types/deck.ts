@@ -16,6 +16,9 @@ export type SlideLayout =
   | 'card-grid-4'
   | 'table'
   | 'chart'
+  | 'timeline'
+  | 'kpi-grid'
+  | 'process-flow'
   | 'image-text'
   | 'quote'
   | 'comparison'
@@ -30,7 +33,7 @@ export type SlideLayout =
 
 export type BilingualMcqLayout = 'split' | 'stacked';
 
-export type ChartType = 'bar' | 'horizontal-bar' | 'line' | 'pie';
+export type ChartType = 'bar' | 'horizontal-bar' | 'line' | 'area' | 'pie' | 'donut';
 
 export interface ChartSeriesItem {
   label: string;
@@ -43,6 +46,24 @@ export interface ChartData {
   unit?: string;
   series: ChartSeriesItem[];
   sourceNote?: string;
+}
+
+export interface TimelineItem {
+  label: string;
+  title: string;
+  body?: string;
+}
+
+export interface KpiStat {
+  value: string;
+  label: string;
+  detail?: string;
+}
+
+export interface FlowStep {
+  badge?: string;
+  title: string;
+  detail?: string;
 }
 
 export interface McqOption {
@@ -116,6 +137,9 @@ export interface Slide {
   imageDataUrl?: string;
   showAccentRule?: boolean;
   chartData?: ChartData;
+  timelineItems?: TimelineItem[];
+  stats?: KpiStat[];
+  flowSteps?: FlowStep[];
 }
 
 export interface ThemePalette {

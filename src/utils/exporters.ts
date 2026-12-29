@@ -749,10 +749,15 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         const pptxType: PptxGenJS.CHART_NAME =
           ch.type === 'line'
             ? pptx.ChartType.line
-            : ch.type === 'pie'
-              ? pptx.ChartType.pie
-              : pptx.ChartType.bar;
-        const chartPalette = [brandPrimary, brandSecondary, 'D97706', '4F46E5', '0E7490'];
+            : ch.type === 'area'
+              ? pptx.ChartType.area
+              : ch.type === 'pie'
+                ? pptx.ChartType.pie
+                : ch.type === 'donut'
+                  ? pptx.ChartType.doughnut
+                  : pptx.ChartType.bar;
+        const isCircular = ch.type === 'pie' || ch.type === 'donut';
+        const chartPalette = [brandPrimary, brandSecondary, 'D97706', '4F46E5', '0E7490', '9333EA'];
         s.addChart(
           pptxType,
           [{ name: slide.title, labels, values }],
@@ -762,11 +767,11 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
             w: contentW,
             h: 4.15,
             barDir: ch.type === 'horizontal-bar' ? 'bar' : 'col',
-            showLegend: ch.type === 'pie',
+            showLegend: isCircular,
             legendPos: 'r',
             showValue: true,
             dataLabelFormatCode: ch.unit ? `0"${ch.unit}"` : '0',
-            chartColors: ch.type === 'pie' ? chartPalette : [brandPrimary],
+            chartColors: isCircular ? chartPalette : [brandPrimary],
             valAxisLabelColor: muted,
             catAxisLabelColor: text,
             valGridLine: { color: border, size: 0.5 },
@@ -784,6 +789,303 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
             color: muted,
           });
         }
+      }
+    } else if (slide.layout === 'timeline') {
+      addStdHeader(s, theme, slide.kicker || 'Timeline', slide.title, slide.showAccentRule);
+      const items = (slide.timelineItems || []).slice(0, 5);
+      if (items.length > 0) {
+        s.addShape('rect', {
+          x: marginX + 0.5,
+          y: 2.55,
+          w: contentW - 1.0,
+          h: 0.045,
+          fill: { color: border },
+          line: { type: 'none' },
+        });
+        const gap = 0.28;
+        const cardW = (contentW - gap * (items.length - 1)) / items.length;
+        items.forEach((item, idx) => {
+          const cx = marginX + idx * (cardW + gap);
+          const col = idx % 2 === 0 ? brandPrimary : brandSecondary;
+          s.addShape('ellipse', {
+            x: cx + cardW / 2 - 0.34,
+            y: 2.24,
+            w: 0.68,
+            h: 0.68,
+            fill: { color: col },
+            line: { color: bg, width: 2 },
+          });
+          s.addText(item.label.length <= 6 ? item.label : `0${idx + 1}`, {
+            x: cx + cardW / 2 - 0.34,
+            y: 2.24,
+            w: 0.68,
+            h: 0.68,
+            fontFace: bodyFont,
+            fontSize: 10.5,
+            bold: true,
+            color: 'FFFFFF',
+            align: 'center',
+            valign: 'middle',
+            fit: 'shrink',
+          });
+          s.addShape('roundRect', {
+            x: cx,
+            y: 3.12,
+            w: cardW,
+            h: 2.65,
+            rectRadius: 0.14,
+            fill: { color: surface },
+            line: { color: border, width: 1 },
+          });
+          s.addText(item.label, {
+            x: cx + 0.18,
+            y: 3.3,
+            w: cardW - 0.36,
+            h: 0.28,
+            fontFace: bodyFont,
+            fontSize: 10.5,
+            bold: true,
+            color: col,
+            fit: 'shrink',
+          });
+          s.addText(item.title, {
+            x: cx + 0.18,
+            y: 3.6,
+            w: cardW - 0.36,
+            h: 0.6,
+            fontFace: displayFont,
+            fontSize: 14,
+            bold: true,
+            color: text,
+            wrap: true,
+            fit: 'shrink',
+          });
+          if (item.body) {
+            s.addText(item.body, {
+              x: cx + 0.18,
+              y: 4.22,
+              w: cardW - 0.36,
+              h: 1.38,
+              fontFace: bodyFont,
+              fontSize: 11.5,
+              color: muted,
+              wrap: true,
+              valign: 'top',
+              fit: 'shrink',
+            });
+          }
+        });
+      }
+      if (slide.callout) {
+        s.addShape('roundRect', {
+          x: marginX,
+          y: 5.98,
+          w: contentW,
+          h: 0.68,
+          rectRadius: 0.1,
+          fill: { color: calloutBg },
+          line: { color: calloutBorder, width: 1 },
+        });
+        s.addText(latexToReadable(slide.callout), {
+          x: marginX + 0.22,
+          y: 6.06,
+          w: contentW - 0.44,
+          h: 0.52,
+          fontFace: bodyFont,
+          fontSize: 12,
+          color: calloutText,
+          valign: 'middle',
+          fit: 'shrink',
+        });
+      }
+    } else if (slide.layout === 'kpi-grid') {
+      addStdHeader(s, theme, slide.kicker || 'Key Figures', slide.title, slide.showAccentRule);
+      const stats = (slide.stats || []).slice(0, 4);
+      if (stats.length > 0) {
+        const gap = 0.34;
+        const cardW = (contentW - gap * (stats.length - 1)) / stats.length;
+        stats.forEach((st, idx) => {
+          const cx = marginX + idx * (cardW + gap);
+          const col = idx % 2 === 0 ? brandPrimary : brandSecondary;
+          s.addShape('roundRect', {
+            x: cx,
+            y: 2.08,
+            w: cardW,
+            h: 3.55,
+            rectRadius: 0.16,
+            fill: { color: surface },
+            line: { color: border, width: 1 },
+          });
+          s.addShape('rect', {
+            x: cx,
+            y: 2.08,
+            w: cardW,
+            h: 0.08,
+            fill: { color: col },
+            line: { type: 'none' },
+          });
+          s.addText(st.value, {
+            x: cx + 0.24,
+            y: 2.55,
+            w: cardW - 0.48,
+            h: 1.0,
+            fontFace: displayFont,
+            fontSize: stats.length >= 4 ? 28 : 34,
+            bold: true,
+            color: col,
+            fit: 'shrink',
+          });
+          s.addText(st.label, {
+            x: cx + 0.24,
+            y: 3.68,
+            w: cardW - 0.48,
+            h: 0.55,
+            fontFace: displayFont,
+            fontSize: 15,
+            bold: true,
+            color: text,
+            wrap: true,
+            fit: 'shrink',
+          });
+          if (st.detail) {
+            s.addText(st.detail, {
+              x: cx + 0.24,
+              y: 4.26,
+              w: cardW - 0.48,
+              h: 1.15,
+              fontFace: bodyFont,
+              fontSize: 12,
+              color: muted,
+              wrap: true,
+              fit: 'shrink',
+            });
+          }
+        });
+      }
+      if (slide.callout) {
+        s.addShape('roundRect', {
+          x: marginX,
+          y: 5.98,
+          w: contentW,
+          h: 0.68,
+          rectRadius: 0.1,
+          fill: { color: calloutBg },
+          line: { color: calloutBorder, width: 1 },
+        });
+        s.addText(latexToReadable(slide.callout), {
+          x: marginX + 0.22,
+          y: 6.06,
+          w: contentW - 0.44,
+          h: 0.52,
+          fontFace: bodyFont,
+          fontSize: 12,
+          color: calloutText,
+          valign: 'middle',
+          fit: 'shrink',
+        });
+      }
+    } else if (slide.layout === 'process-flow') {
+      addStdHeader(s, theme, slide.kicker || 'Process Flow', slide.title, slide.showAccentRule);
+      const steps = (slide.flowSteps || []).slice(0, 5);
+      if (steps.length > 0) {
+        const arrowW = 0.36;
+        const cardW = (contentW - arrowW * (steps.length - 1)) / steps.length;
+        steps.forEach((st, idx) => {
+          const cx = marginX + idx * (cardW + arrowW);
+          const col = idx % 2 === 0 ? brandPrimary : brandSecondary;
+          s.addShape('roundRect', {
+            x: cx,
+            y: 2.15,
+            w: cardW,
+            h: 3.4,
+            rectRadius: 0.15,
+            fill: { color: surface },
+            line: { color: border, width: 1 },
+          });
+          s.addShape('roundRect', {
+            x: cx + 0.2,
+            y: 2.4,
+            w: 0.52,
+            h: 0.44,
+            rectRadius: 0.08,
+            fill: { color: col },
+            line: { type: 'none' },
+          });
+          s.addText(st.badge || String(idx + 1), {
+            x: cx + 0.2,
+            y: 2.4,
+            w: 0.52,
+            h: 0.44,
+            fontFace: bodyFont,
+            fontSize: 11,
+            bold: true,
+            color: 'FFFFFF',
+            align: 'center',
+            valign: 'middle',
+            fit: 'shrink',
+          });
+          s.addText(st.title, {
+            x: cx + 0.2,
+            y: 3.04,
+            w: cardW - 0.4,
+            h: 0.65,
+            fontFace: displayFont,
+            fontSize: 15,
+            bold: true,
+            color: text,
+            wrap: true,
+            fit: 'shrink',
+          });
+          if (st.detail) {
+            s.addText(st.detail, {
+              x: cx + 0.2,
+              y: 3.74,
+              w: cardW - 0.4,
+              h: 1.55,
+              fontFace: bodyFont,
+              fontSize: 11.8,
+              color: muted,
+              wrap: true,
+              fit: 'shrink',
+            });
+          }
+          if (idx < steps.length - 1) {
+            s.addText('→', {
+              x: cx + cardW,
+              y: 3.45,
+              w: arrowW,
+              h: 0.6,
+              fontFace: bodyFont,
+              fontSize: 20,
+              bold: true,
+              color: primary,
+              align: 'center',
+              valign: 'middle',
+            });
+          }
+        });
+      }
+      if (slide.callout) {
+        s.addShape('roundRect', {
+          x: marginX,
+          y: 5.98,
+          w: contentW,
+          h: 0.68,
+          rectRadius: 0.1,
+          fill: { color: calloutBg },
+          line: { color: calloutBorder, width: 1 },
+        });
+        s.addText(latexToReadable(slide.callout), {
+          x: marginX + 0.22,
+          y: 6.06,
+          w: contentW - 0.44,
+          h: 0.52,
+          fontFace: bodyFont,
+          fontSize: 12,
+          color: calloutText,
+          valign: 'middle',
+          fit: 'shrink',
+        });
       }
     } else if (slide.layout === 'image-text') {
       addStdHeader(s, theme, slide.kicker || '[Section Label]', slide.title, slide.showAccentRule);
@@ -2558,8 +2860,10 @@ function renderSlideToCanvas(
       const unit = ch.unit || '';
       const colors = [palette.primary, palette.accent, '#D97706', '#4F46E5', '#0E7490', '#9333EA'];
 
-      if (ch.type === 'pie') {
-        const total = Math.max(1, series.reduce((sum, d) => sum + Math.max(0, d.value), 0));
+      if (ch.type === 'pie' || ch.type === 'donut') {
+        const isDonut = ch.type === 'donut';
+        const rawTotal = series.reduce((sum, d) => sum + Math.max(0, d.value), 0);
+        const total = Math.max(1, rawTotal);
         let angle = -Math.PI / 2;
         const cx = boxX + 240;
         const cy = boxY + boxH / 2;
@@ -2588,10 +2892,24 @@ function renderSlideToCanvas(
           ctx.fillText(`${d.label}  —  ${d.value}${unit} (${Math.round(frac * 100)}%)`, boxX + 442, ly + 6);
           angle = end;
         });
-        ctx.beginPath();
-        ctx.arc(cx, cy, 46, 0, Math.PI * 2);
-        ctx.fillStyle = theme.surface;
-        ctx.fill();
+        if (isDonut) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, 56, 0, Math.PI * 2);
+          ctx.fillStyle = theme.surface;
+          ctx.fill();
+          ctx.font = `700 20px ${bodyFam}`;
+          ctx.fillStyle = theme.text;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(
+            `${Number.isInteger(rawTotal) ? rawTotal : rawTotal.toFixed(1)}${unit}`,
+            cx,
+            cy - 6,
+          );
+          ctx.font = `600 9.5px ${bodyFam}`;
+          ctx.fillStyle = theme.textMuted;
+          ctx.fillText('TOTAL', cx, cy + 14);
+        }
       } else if (ch.type === 'horizontal-bar') {
         const rowStep = Math.min(38, (boxH - 44) / series.length);
         series.forEach((d, idx) => {
@@ -2613,7 +2931,8 @@ function renderSlideToCanvas(
           ctx.textAlign = 'right';
           ctx.fillText(`${d.value}${unit}`, boxX + boxW - 28, ry + 10);
         });
-      } else if (ch.type === 'line') {
+      } else if (ch.type === 'line' || ch.type === 'area') {
+        const isArea = ch.type === 'area';
         const padL = boxX + 58;
         const padR = 36;
         const padT = boxY + 34;
@@ -2628,6 +2947,20 @@ function renderSlideToCanvas(
           ctx.lineTo(padL + plotW, gy);
           ctx.stroke();
         });
+        if (isArea && series.length > 0) {
+          ctx.beginPath();
+          series.forEach((d, idx) => {
+            const x = padL + (series.length > 1 ? (idx / (series.length - 1)) * plotW : plotW / 2);
+            const y = padT + plotH - (Math.max(0, d.value) / maxVal) * plotH;
+            if (idx === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.lineTo(padL + plotW, padT + plotH);
+          ctx.lineTo(padL, padT + plotH);
+          ctx.closePath();
+          ctx.fillStyle = `${palette.primary}33`;
+          ctx.fill();
+        }
         ctx.beginPath();
         series.forEach((d, idx) => {
           const x = padL + (series.length > 1 ? (idx / (series.length - 1)) * plotW : plotW / 2);
@@ -2686,6 +3019,170 @@ function renderSlideToCanvas(
         ctx.textAlign = 'left';
         ctx.fillText(ch.sourceNote, boxX, boxY + boxH + 18);
       }
+    }
+  } else if (slide.layout === 'timeline') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Timeline', slide.title, logoImg, slide.showAccentRule);
+    const items = (slide.timelineItems || []).slice(0, 5);
+    if (items.length > 0) {
+      const gap = 18;
+      const totalW = 856;
+      const cardW = (totalW - gap * (items.length - 1)) / items.length;
+      const trackY = contentTopY + 52;
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(52 + cardW / 2, trackY);
+      ctx.lineTo(52 + totalW - cardW / 2, trackY);
+      ctx.stroke();
+
+      items.forEach((item, idx) => {
+        const cx = 52 + idx * (cardW + gap);
+        const col = idx % 2 === 0 ? palette.primary : palette.accent;
+        ctx.beginPath();
+        ctx.arc(cx + cardW / 2, trackY, 22, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.fill();
+        ctx.font = `700 10px ${bodyFam}`;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(item.label.length <= 6 ? item.label : `0${idx + 1}`, cx + cardW / 2, trackY);
+
+        drawRoundRect(ctx, cx, trackY + 34, cardW, 200, 10);
+        ctx.fillStyle = theme.surface;
+        ctx.fill();
+        ctx.strokeStyle = theme.surfaceBorder;
+        ctx.lineWidth = 0.75;
+        ctx.stroke();
+
+        ctx.font = `700 10px ${bodyFam}`;
+        ctx.fillStyle = col;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(item.label.slice(0, 20), cx + 14, trackY + 48);
+
+        const tb = fitTextBlock(ctx, item.title, cardW - 28, 44, {
+          weight: '700',
+          family: displayFam,
+          maxFontSize: 13.5,
+          minFontSize: 10,
+          maxLines: 2,
+        });
+        drawFittedLines(ctx, tb, cx + 14, trackY + 66, theme.text, { weight: '700', family: displayFam });
+        if (item.body) {
+          const bb = fitTextBlock(ctx, item.body, cardW - 28, 105, {
+            weight: '400',
+            family: bodyFam,
+            maxFontSize: 11,
+            minFontSize: 8.5,
+            maxLines: 5,
+          });
+          drawFittedLines(ctx, bb, cx + 14, trackY + 112, theme.textMuted, { family: bodyFam });
+        }
+      });
+    }
+  } else if (slide.layout === 'kpi-grid') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Key Figures', slide.title, logoImg, slide.showAccentRule);
+    const stats = (slide.stats || []).slice(0, 4);
+    if (stats.length > 0) {
+      const gap = 22;
+      const totalW = 856;
+      const cardW = (totalW - gap * (stats.length - 1)) / stats.length;
+      const cardY = contentTopY + 34;
+      const cardH = 250;
+      stats.forEach((st, idx) => {
+        const cx = 52 + idx * (cardW + gap);
+        const col = idx % 2 === 0 ? palette.primary : palette.accent;
+        drawRoundRect(ctx, cx, cardY, cardW, cardH, 12);
+        ctx.fillStyle = theme.surface;
+        ctx.fill();
+        ctx.strokeStyle = theme.surfaceBorder;
+        ctx.lineWidth = 0.75;
+        ctx.stroke();
+        ctx.fillStyle = col;
+        ctx.fillRect(cx, cardY, cardW, 5);
+
+        ctx.font = `700 ${stats.length >= 4 ? 26 : 32}px ${displayFam}`;
+        ctx.fillStyle = col;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(st.value.slice(0, 14), cx + 18, cardY + 38);
+
+        const lb = fitTextBlock(ctx, st.label, cardW - 36, 48, {
+          weight: '700',
+          family: displayFam,
+          maxFontSize: 14.5,
+          minFontSize: 11,
+          maxLines: 2,
+        });
+        drawFittedLines(ctx, lb, cx + 18, cardY + 110, theme.text, { weight: '700', family: displayFam });
+        if (st.detail) {
+          const db = fitTextBlock(ctx, st.detail, cardW - 36, 80, {
+            weight: '400',
+            family: bodyFam,
+            maxFontSize: 11.5,
+            minFontSize: 9,
+            maxLines: 4,
+          });
+          drawFittedLines(ctx, db, cx + 18, cardY + 158, theme.textMuted, { family: bodyFam });
+        }
+      });
+    }
+  } else if (slide.layout === 'process-flow') {
+    const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Process Flow', slide.title, logoImg, slide.showAccentRule);
+    const steps = (slide.flowSteps || []).slice(0, 5);
+    if (steps.length > 0) {
+      const arrowW = 24;
+      const totalW = 856;
+      const cardW = (totalW - arrowW * (steps.length - 1)) / steps.length;
+      const cardY = contentTopY + 36;
+      const cardH = 240;
+      steps.forEach((st, idx) => {
+        const cx = 52 + idx * (cardW + arrowW);
+        const col = idx % 2 === 0 ? palette.primary : palette.accent;
+        drawRoundRect(ctx, cx, cardY, cardW, cardH, 12);
+        ctx.fillStyle = theme.surface;
+        ctx.fill();
+        ctx.strokeStyle = theme.surfaceBorder;
+        ctx.lineWidth = 0.75;
+        ctx.stroke();
+
+        drawRoundRect(ctx, cx + 14, cardY + 18, 34, 28, 6);
+        ctx.fillStyle = col;
+        ctx.fill();
+        ctx.font = `700 11px ${bodyFam}`;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText((st.badge || String(idx + 1)).slice(0, 4), cx + 31, cardY + 32);
+
+        const tb = fitTextBlock(ctx, st.title, cardW - 28, 48, {
+          weight: '700',
+          family: displayFam,
+          maxFontSize: 13.5,
+          minFontSize: 10.5,
+          maxLines: 2,
+        });
+        drawFittedLines(ctx, tb, cx + 14, cardY + 62, theme.text, { weight: '700', family: displayFam });
+        if (st.detail) {
+          const db = fitTextBlock(ctx, st.detail, cardW - 28, 110, {
+            weight: '400',
+            family: bodyFam,
+            maxFontSize: 11,
+            minFontSize: 8.5,
+            maxLines: 5,
+          });
+          drawFittedLines(ctx, db, cx + 14, cardY + 112, theme.textMuted, { family: bodyFam });
+        }
+
+        if (idx < steps.length - 1) {
+          ctx.font = `700 18px ${bodyFam}`;
+          ctx.fillStyle = palette.primary;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('→', cx + cardW + arrowW / 2, cardY + cardH / 2);
+        }
+      });
     }
   } else if (slide.layout === 'image-text') {
     const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '[Section Label]', slide.title, logoImg, slide.showAccentRule);

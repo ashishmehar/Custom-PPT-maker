@@ -146,6 +146,189 @@ async function runGeminiWithModelFallback<T>(
   throw lastError;
 }
 
+const ALL_SLIDE_LAYOUTS = [
+  'title',
+  'section',
+  'concept',
+  'two-column',
+  'card-grid-3',
+  'card-grid-4',
+  'table',
+  'chart',
+  'timeline',
+  'kpi-grid',
+  'process-flow',
+  'quote',
+  'comparison',
+  'formula',
+  'mcq',
+  'mcq-bilingual',
+  'mcq-bilingual-stacked',
+  'worked-example',
+  'summary',
+  'closing',
+];
+
+const SLIDE_PROPERTIES = {
+  layout: { type: 'string', enum: ALL_SLIDE_LAYOUTS },
+  title: { type: 'string' },
+  subtitle: { type: 'string' },
+  kicker: { type: 'string' },
+  bullets: { type: 'array', items: { type: 'string' } },
+  formula: { type: 'string' },
+  formulaCaption: { type: 'string' },
+  questionNumber: { type: 'number' },
+  questionText: { type: 'string' },
+  options: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        label: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+        text: { type: 'string' },
+      },
+      required: ['label', 'text'],
+    },
+  },
+  questionTextHi: { type: 'string' },
+  optionsHi: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        label: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+        text: { type: 'string' },
+      },
+      required: ['label', 'text'],
+    },
+  },
+  explanationHi: { type: 'string' },
+  correctAnswer: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+  explanation: { type: 'string' },
+  difficulty: { type: 'string', enum: ['Easy', 'Moderate', 'Advanced'] },
+  examTag: { type: 'string' },
+  steps: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        stepTitle: { type: 'string' },
+        content: { type: 'string' },
+        formula: { type: 'string' },
+      },
+      required: ['stepTitle', 'content'],
+    },
+  },
+  cards: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        marker: { type: 'string' },
+        title: { type: 'string' },
+        body: { type: 'string' },
+        accent: { type: 'string', enum: ['primary', 'secondary'] },
+      },
+      required: ['title', 'body'],
+    },
+  },
+  tableHeaders: { type: 'array', items: { type: 'string' } },
+  tableRows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+  tableHeaderTone: { type: 'string', enum: ['primary', 'secondary'] },
+  tableNote: { type: 'string' },
+  chartData: {
+    type: 'object',
+    properties: {
+      type: {
+        type: 'string',
+        enum: ['bar', 'horizontal-bar', 'line', 'area', 'pie', 'donut'],
+      },
+      unit: { type: 'string' },
+      series: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            label: { type: 'string' },
+            value: { type: 'number' },
+          },
+          required: ['label', 'value'],
+        },
+      },
+      sourceNote: { type: 'string' },
+    },
+    required: ['type', 'series'],
+  },
+  leftPanel: {
+    type: 'object',
+    properties: {
+      eyebrow: { type: 'string' },
+      title: { type: 'string' },
+      body: { type: 'string' },
+      variant: { type: 'string', enum: ['dark', 'soft', 'white'] },
+    },
+    required: ['title', 'body'],
+  },
+  rightHeading: { type: 'string' },
+  rightBody: { type: 'string' },
+  comparisonLeft: {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      items: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['title', 'items'],
+  },
+  comparisonRight: {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      items: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['title', 'items'],
+  },
+  quoteText: { type: 'string' },
+  quoteAttribution: { type: 'string' },
+  timelineItems: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        label: { type: 'string' },
+        title: { type: 'string' },
+        body: { type: 'string' },
+      },
+      required: ['label', 'title'],
+    },
+  },
+  stats: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        value: { type: 'string' },
+        label: { type: 'string' },
+        detail: { type: 'string' },
+      },
+      required: ['value', 'label'],
+    },
+  },
+  flowSteps: {
+    type: 'array',
+    items: {
+      type: 'object',
+      properties: {
+        badge: { type: 'string' },
+        title: { type: 'string' },
+        detail: { type: 'string' },
+      },
+      required: ['title'],
+    },
+  },
+  callout: { type: 'string' },
+  speakerNotes: { type: 'string' },
+};
+
 const SLIDE_SCHEMA = {
   type: 'object',
   properties: {
@@ -157,72 +340,7 @@ const SLIDE_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        properties: {
-          layout: {
-            type: 'string',
-            enum: [
-              'title',
-              'section',
-              'concept',
-              'formula',
-              'mcq',
-              'mcq-bilingual',
-              'mcq-bilingual-stacked',
-              'worked-example',
-              'summary',
-            ],
-          },
-          title: { type: 'string' },
-          subtitle: { type: 'string' },
-          kicker: { type: 'string' },
-          bullets: { type: 'array', items: { type: 'string' } },
-          formula: { type: 'string' },
-          formulaCaption: { type: 'string' },
-          questionNumber: { type: 'number' },
-          questionText: { type: 'string' },
-          options: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                label: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-                text: { type: 'string' },
-              },
-              required: ['label', 'text'],
-            },
-          },
-          questionTextHi: { type: 'string' },
-          optionsHi: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                label: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-                text: { type: 'string' },
-              },
-              required: ['label', 'text'],
-            },
-          },
-          explanationHi: { type: 'string' },
-          correctAnswer: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-          explanation: { type: 'string' },
-          difficulty: { type: 'string', enum: ['Easy', 'Moderate', 'Advanced'] },
-          examTag: { type: 'string' },
-          steps: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                stepTitle: { type: 'string' },
-                content: { type: 'string' },
-                formula: { type: 'string' },
-              },
-              required: ['stepTitle', 'content'],
-            },
-          },
-          callout: { type: 'string' },
-          speakerNotes: { type: 'string' },
-        },
+        properties: SLIDE_PROPERTIES,
         required: ['layout', 'title'],
       },
     },
@@ -232,72 +350,7 @@ const SLIDE_SCHEMA = {
 
 const SINGLE_SLIDE_SCHEMA = {
   type: 'object',
-  properties: {
-    layout: {
-      type: 'string',
-      enum: [
-        'title',
-        'section',
-        'concept',
-        'formula',
-        'mcq',
-        'mcq-bilingual',
-        'mcq-bilingual-stacked',
-        'worked-example',
-        'summary',
-      ],
-    },
-    title: { type: 'string' },
-    subtitle: { type: 'string' },
-    kicker: { type: 'string' },
-    bullets: { type: 'array', items: { type: 'string' } },
-    formula: { type: 'string' },
-    formulaCaption: { type: 'string' },
-    questionNumber: { type: 'number' },
-    questionText: { type: 'string' },
-    options: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          label: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-          text: { type: 'string' },
-        },
-        required: ['label', 'text'],
-      },
-    },
-    questionTextHi: { type: 'string' },
-    optionsHi: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          label: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-          text: { type: 'string' },
-        },
-        required: ['label', 'text'],
-      },
-    },
-    explanationHi: { type: 'string' },
-    correctAnswer: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-    explanation: { type: 'string' },
-    difficulty: { type: 'string', enum: ['Easy', 'Moderate', 'Advanced'] },
-    examTag: { type: 'string' },
-    steps: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          stepTitle: { type: 'string' },
-          content: { type: 'string' },
-          formula: { type: 'string' },
-        },
-        required: ['stepTitle', 'content'],
-      },
-    },
-    callout: { type: 'string' },
-    speakerNotes: { type: 'string' },
-  },
+  properties: SLIDE_PROPERTIES,
   required: ['layout', 'title'],
 };
 
@@ -316,6 +369,9 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number) {
     'card-grid-4',
     'table',
     'chart',
+    'timeline',
+    'kpi-grid',
+    'process-flow',
     'image-text',
     'quote',
     'comparison',
@@ -528,7 +584,7 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number) {
     return { title: title || 'Group', items };
   };
 
-  const validChartTypes = new Set(['bar', 'horizontal-bar', 'line', 'pie']);
+  const validChartTypes = new Set(['bar', 'horizontal-bar', 'line', 'area', 'pie', 'donut']);
   const chartObj =
     raw.chartData && typeof raw.chartData === 'object'
       ? (raw.chartData as Record<string, unknown>)
@@ -551,13 +607,61 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number) {
     chartObj && chartSeries.length >= 2
       ? {
           type: validChartTypes.has(String(chartObj.type))
-            ? (String(chartObj.type) as 'bar' | 'horizontal-bar' | 'line' | 'pie')
+            ? (String(chartObj.type) as
+                | 'bar'
+                | 'horizontal-bar'
+                | 'line'
+                | 'area'
+                | 'pie'
+                | 'donut')
             : ('bar' as const),
           unit: sanitizeString(chartObj.unit, 24) || undefined,
           series: chartSeries,
           sourceNote: sanitizeString(chartObj.sourceNote, 200) || undefined,
         }
       : undefined;
+
+  const timelineItems = Array.isArray(raw.timelineItems)
+    ? raw.timelineItems
+        .slice(0, 6)
+        .map((t, tIdx) => {
+          const obj = (t ?? {}) as Record<string, unknown>;
+          return {
+            label: sanitizeString(obj.label, 40) || `Step ${tIdx + 1}`,
+            title: sanitizeString(obj.title, 100),
+            body: sanitizeString(obj.body, 220) || undefined,
+          };
+        })
+        .filter((t) => t.title.length > 0)
+    : undefined;
+
+  const stats = Array.isArray(raw.stats)
+    ? raw.stats
+        .slice(0, 4)
+        .map((st) => {
+          const obj = (st ?? {}) as Record<string, unknown>;
+          return {
+            value: sanitizeString(obj.value, 36),
+            label: sanitizeString(obj.label, 80),
+            detail: sanitizeString(obj.detail, 180) || undefined,
+          };
+        })
+        .filter((st) => st.value.length > 0 && st.label.length > 0)
+    : undefined;
+
+  const flowSteps = Array.isArray(raw.flowSteps)
+    ? raw.flowSteps
+        .slice(0, 5)
+        .map((fs, fIdx) => {
+          const obj = (fs ?? {}) as Record<string, unknown>;
+          return {
+            badge: sanitizeString(obj.badge, 16) || String(fIdx + 1),
+            title: sanitizeString(obj.title, 80),
+            detail: sanitizeString(obj.detail, 200) || undefined,
+          };
+        })
+        .filter((fs) => fs.title.length > 0)
+    : undefined;
 
   return {
     id: `slide-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
@@ -604,6 +708,9 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number) {
     imageCaption: sanitizeString(raw.imageCaption, 200) || undefined,
     showAccentRule: typeof raw.showAccentRule === 'boolean' ? raw.showAccentRule : undefined,
     chartData,
+    timelineItems: timelineItems && timelineItems.length > 0 ? timelineItems : undefined,
+    stats: stats && stats.length > 0 ? stats : undefined,
+    flowSteps: flowSteps && flowSteps.length > 0 ? flowSteps : undefined,
   };
 }
 
@@ -885,17 +992,31 @@ async function buildExtractionUnits(
   return { units };
 }
 
+const RICH_VISUAL_ELEMENTS_GUIDE = `RICH VISUAL DESIGN (choose the BEST layout automatically whenever preparing notes, explanations, or data — do NOT dump everything into plain bullet lists):
+- "table" (tableHeaders, tableRows, tableHeaderTone, tableNote): comparisons across 3+ attributes, structured facts, formulas vs units, chronological lists, exam weightage, species/element properties, grammar rules, or any tabular data.
+- "chart" (chartData: { type: "bar"|"horizontal-bar"|"line"|"area"|"pie"|"donut", unit, series: [{label, value}], sourceNote }): quantitative trends, percentages, distributions, comparisons, growth over years, topic weightage, composition/shares, or numerical data in the source. NEVER invent fake statistics when the source has real figures; use authentic textbook/historical values only when directly relevant.
+- "comparison" (comparisonLeft: {title, items}, comparisonRight: {title, items}): side-by-side "X vs Y" (e.g., Mitosis vs Meiosis, AC vs DC, Pros vs Cons, Old vs New).
+- "timeline" (timelineItems: [{label, title, body}]): historical events, stages, evolution, milestones, eras, or chronological sequences (3–5 points).
+- "kpi-grid" (stats: [{value, label, detail}]): 2–4 standout constants, dates, percentages, articles, ratios, or headline exam numbers.
+- "process-flow" (flowSteps: [{badge, title, detail}]): step-by-step mechanisms, cycles, reactions, workflows, bill-to-law, algorithms, or solving frameworks (3–5 connected stages).
+- "card-grid-3" / "card-grid-4" (cards: [{marker, title, body, accent}]): 3 or 4 pillars, laws, types, properties, classifications, or key pillars.
+- "two-column" (leftPanel: {eyebrow, title, body, variant}, rightHeading, rightBody, bullets): featured definition/concept box alongside detailed notes or examples.
+- "quote" (quoteText, quoteAttribution): famous laws, definitions, constitutional principles, or memorable one-line takeaways.
+- "formula" (formula, formulaCaption, bullets): core equations in LaTeX (without outer $).
+- "worked-example" (steps: [{stepTitle, content, formula}], callout): numerical problems and derivations.
+Mix visual layouts naturally across notes/revision/hybrid decks for an engaging, publication-grade classroom presentation.`;
+
 function getDeckTypeGuide(deckType: string): string {
   const guides: Record<string, string> = {
-    mcq: 'Create an MCQ Practice Deck. Turn EVERY extracted question into its own dedicated "mcq" slide with exact options A, B, C, D, original questionNumber, difficulty, examTag, correctAnswer (use printed answer if visible, or solve accurately if not), and a concise, helpful explanation.',
+    mcq: 'Create an MCQ Practice Deck. Turn EVERY extracted question into its own dedicated "mcq" slide with exact options A, B, C, D, original questionNumber, difficulty, examTag, correctAnswer (use printed answer if visible, or solve accurately if not), and a concise, helpful explanation. If the source also contains reference tables, charts, or formula sheets before/after questions, present those as "table", "chart", or "formula" slides.',
     notes:
-      'Create a structured Lecture Notes Deck. Organize EVERY extracted topic, definition, and derivation across crisp "concept" and "formula" slides with concise, high-impact digital-board bullet points (max 5-6 bullets per slide) and clean LaTeX math expressions in the formula field (without outer $ delimiters).',
+      `Create a rich, visually varied Lecture Notes Deck. Instead of plain bullet lists on every slide, vary layouts naturally using "table", "chart", "comparison", "timeline", "kpi-grid", "process-flow", "card-grid-3", "card-grid-4", "two-column", "quote", and "formula" slides wherever they communicate the concept best. Keep text crisp for digital-board viewing.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
     hybrid:
-      'Create a Concept + Quiz Hybrid Deck. Present core concepts & key formulas cleanly on "concept" / "formula" slides AND turn every extracted MCQ question into its own dedicated "mcq" slide with exact options A-D, correctAnswer, and explanation.',
+      `Create a Concept + Quiz Hybrid Deck. Teach core concepts using rich visual slides ("table", "chart", "comparison", "timeline", "kpi-grid", "process-flow", "card-grid-3"/"card-grid-4", "two-column", "formula") AND turn every extracted MCQ question into its own dedicated "mcq" slide with exact options A-D, correctAnswer, and explanation.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
     revision:
-      'Create a Rapid Revision Deck. Pack high-yield points, key formulas on "formula" slides, common exam traps in "callout" boxes, and include extracted MCQs cleanly.',
+      `Create a Rapid Revision Deck. Pack high-yield takeaways across visual "kpi-grid" stats, "table" cheat sheets, "comparison" contrasts, "process-flow" diagrams, "chart" weightage/trends, "timeline" sequences, "formula" highlights, and exam traps in "callout" boxes, plus any extracted MCQs.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
     'worked-examples':
-      'Create a Worked Examples / Problem Set Deck. Break every problem or numerical into clean "worked-example" slides with numbered "steps" (stepTitle, content, optional LaTeX formula) and final answer in "callout". Include MCQs as dedicated "mcq" slides.',
+      `Create a Worked Examples / Problem Set Deck. Break problems into "worked-example" slides with numbered "steps" and final answer in "callout", use "process-flow" for solving strategy, "table"/"chart" for input data or results, "formula" for governing equations, and "mcq" slides for practice questions.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
   };
   return guides[deckType] || guides.hybrid;
 }
@@ -1594,7 +1715,7 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
             jsonBuffer += ev.delta.text;
 
             const layoutMatches = jsonBuffer.match(
-              /"layout"\s*:\s*"(?:title|section|concept|formula|mcq-bilingual-stacked|mcq-bilingual|mcq|worked-example|summary)"/g,
+              /"layout"\s*:\s*"(?:title|section|concept|two-column|card-grid-3|card-grid-4|table|chart|timeline|kpi-grid|process-flow|comparison|quote|closing|formula|mcq-bilingual-stacked|mcq-bilingual|mcq|worked-example|summary)"/g,
             );
             const slidesDetected = layoutMatches ? layoutMatches.length : 0;
 
@@ -1784,7 +1905,7 @@ CRITICAL RULES:
           ? 'use the printed answer key (उत्तर) if shown or solve accurately for correctAnswer, with concise explanation'
           : 'include a short hint in explanation'
       }.
-7. Deck format style: ${getDeckTypeGuide(deckType)}`;
+7. Deck format & rich visual elements style: ${getDeckTypeGuide(deckType)}`;
 
       const extractedSlides: Array<ReturnType<typeof normalizeSlide>> = [];
       let deckTitle = '';
@@ -1899,7 +2020,7 @@ CRITICAL RULES:
         ai.interactions.create({
           model,
           system_instruction:
-            'You are refining a single 16:9 digital-board presentation slide for a teacher. Apply the requested instruction cleanly while keeping text concise, classroom-readable, and free of markdown asterisks or hashes. Put LaTeX formulas inside the formula field without outer $ delimiters. Preserve the layout type unless the instruction asks to change it.',
+            'You are refining a single 16:9 digital-board presentation slide for a teacher. Apply the requested instruction cleanly while keeping text concise, classroom-readable, and free of markdown asterisks or hashes. Put LaTeX formulas inside the formula field without outer $ delimiters. You may convert the slide to ANY rich layout ("table", "chart" with bar/horizontal-bar/line/area/pie/donut, "timeline", "kpi-grid", "process-flow", "comparison", "card-grid-3", "card-grid-4", "two-column", "quote", "formula", "worked-example", "concept", "mcq", etc.) whenever the user asks for a table, chart, graph, timeline, flowchart, stats, comparison, or better visual layout; otherwise preserve the current layout.',
           input: `Current slide JSON:\n${JSON.stringify(slide).slice(0, 4000)}\n\nInstruction: ${instruction}`,
           ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
           response_format: {
