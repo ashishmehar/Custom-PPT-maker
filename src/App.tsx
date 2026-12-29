@@ -528,7 +528,7 @@ export default function App() {
         const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
         throw new Error(
           elapsedSec >= 55
-            ? 'The server reached its 60s timeout while finalizing your deck. Please try again — retry requests normally finish in under 25 seconds.'
+            ? 'The server reached Vercel’s 60s timeout before finishing. Please try again with fewer pages per batch.'
             : 'The stream ended before the deck was completed. Please try again.',
         );
       }

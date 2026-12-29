@@ -80,7 +80,7 @@ function parseGeminiRetryDelayMs(errMsg: string): number | null {
   if (secMatch) {
     const secs = Number(secMatch[1]);
     if (Number.isFinite(secs) && secs > 0) {
-      return Math.min(20_000, Math.max(1000, Math.round(secs * 1000)));
+      return Math.min(5_000, Math.max(800, Math.round(secs * 1000)));
     }
   }
   return null;
@@ -108,8 +108,8 @@ async function runWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T>
       const isRateLimit = /RESOURCE_EXHAUSTED|\b429\b/i.test(msg);
       const parsedDelay = parseGeminiRetryDelayMs(msg);
       const baseMs = isRateLimit
-        ? [2800, 6500, 12000][Math.min(attempt, 2)]
-        : [1200, 2600, 5000][Math.min(attempt, 2)];
+        ? [1500, 3000, 4500][Math.min(attempt, 2)]
+        : [800, 1800, 3000][Math.min(attempt, 2)];
       const waitMs = parsedDelay ?? baseMs + Math.floor(Math.random() * 500);
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
@@ -122,7 +122,26 @@ function isGeminiModelNotFound(err: unknown): boolean {
   return /NOT_FOUND|\b404\b/i.test(msg);
 }
 
-const GEMINI_MODEL_FALLBACK_ORDER = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+const GEMINI_MODEL_FALLBACK_ORDER = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return await new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`${label} timeout after ${timeoutMs}ms`)),
+      timeoutMs,
+    );
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
 
 async function runGeminiWithModelFallback<T>(
   runner: (model: string, allowThinkingConfig: boolean) => Promise<T>,
@@ -132,8 +151,12 @@ async function runGeminiWithModelFallback<T>(
   for (let i = 0; i < GEMINI_MODEL_FALLBACK_ORDER.length; i++) {
     const model = GEMINI_MODEL_FALLBACK_ORDER[i];
     const allowThinkingConfig = model === 'gemini-helium';
+    const attemptTimeoutMs = i === 0 ? 28_000 : 18_000;
     try {
-      return await runWithRetry(() => runner(model, allowThinkingConfig), i === 0 ? 1 : 2);
+      return await runWithRetry(
+        () => withTimeout(runner(model, allowThinkingConfig), attemptTimeoutMs, model),
+        i === 0 ? 1 : 0,
+      );
     } catch (err) {
       lastError = err;
       const canFallback = isGeminiRateLimitOrTransient(err) || isGeminiModelNotFound(err);
