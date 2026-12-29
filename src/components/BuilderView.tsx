@@ -1,4 +1,4 @@
-import { ArrowRight, Check, FileText, Loader2, Plus, Trash2, Upload } from 'lucide-react';
+import { ArrowRight, Check, Copy, FileText, FolderUp, Loader2, Plus, Trash2, Upload } from 'lucide-react';
 import { ChangeEvent, DragEvent, useRef, useState } from 'react';
 import { DECK_TYPE_OPTIONS, PRESET_THEMES } from '../data/presets';
 import {
@@ -19,6 +19,8 @@ interface BuilderViewProps {
   recentDecks: GeneratedDeck[];
   onSelectDeck: (deck: GeneratedDeck) => void;
   onDeleteRecentDeck: (id: string) => void;
+  onDuplicateRecentDeck?: (deck: GeneratedDeck) => void;
+  onImportDeck?: (deck: GeneratedDeck) => void;
   onPaletteSelect: (palette: ThemePalette) => void;
   onGenerate: (payload: {
     images: UploadedNoteImage[];
@@ -138,6 +140,8 @@ export default function BuilderView({
   recentDecks,
   onSelectDeck,
   onDeleteRecentDeck,
+  onDuplicateRecentDeck,
+  onImportDeck,
   onPaletteSelect,
   onGenerate,
   isGenerating,
@@ -149,10 +153,12 @@ export default function BuilderView({
   onOpenTemplate,
 }: BuilderViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const importDeckRef = useRef<HTMLInputElement>(null);
   const [images, setImages] = useState<UploadedNoteImage[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [isConvertingPdf, setIsConvertingPdf] = useState(false);
   const [uploadWarning, setUploadWarning] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const [deckType, setDeckType] = useState<DeckType>('hybrid');
   const [compilerTarget, setCompilerTarget] = useState<CompilerTarget>('pptx');
@@ -162,6 +168,27 @@ export default function BuilderView({
   const [includeSummary, setIncludeSummary] = useState(true);
   const [bilingualMcq, setBilingualMcq] = useState(false);
   const [bilingualMcqLayout, setBilingualMcqLayout] = useState<BilingualMcqLayout>('split');
+
+  const handleImportDeckFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportDeck) return;
+    setImportError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result)) as GeneratedDeck;
+        if (!parsed || !Array.isArray(parsed.slides) || parsed.slides.length === 0) {
+          setImportError('Invalid project file: no slides found.');
+          return;
+        }
+        onImportDeck(parsed);
+      } catch {
+        setImportError('Could not read .boarddeck.json file. Please check it is valid JSON.');
+      }
+    };
+    reader.readAsText(file);
+  };
 
   const ingestFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -492,6 +519,51 @@ export default function BuilderView({
               className="w-full rounded-lg border border-[#D4DAE3] bg-white px-4 py-3 text-sm text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/25 focus:border-[#1E40AF] resize-y"
             />
 
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-[#64748B] mr-1">Starters:</span>
+              {(
+                [
+                  {
+                    label: 'Lecture + Tables & Charts',
+                    deckType: 'notes' as DeckType,
+                    bi: false,
+                    text: 'Build a complete visual lecture deck using comparison tables, data charts, key KPI numbers, process-flow diagrams, and crisp classroom summaries.',
+                  },
+                  {
+                    label: 'Bilingual HI ↔ EN MCQs',
+                    deckType: 'mcq' as DeckType,
+                    bi: true,
+                    text: 'Extract every single MCQ cleanly with bilingual Hindi (Devanagari) and English side by side, plus option-wise explanations and final answer key.',
+                  },
+                  {
+                    label: 'Rapid Revision Sheet',
+                    deckType: 'revision' as DeckType,
+                    bi: false,
+                    text: 'Create a high-yield rapid revision deck with formula cards, comparison tables, timelines, exam traps, and 5 quick practice MCQs.',
+                  },
+                  {
+                    label: 'Solved Derivations',
+                    deckType: 'worked-examples' as DeckType,
+                    bi: false,
+                    text: 'Present key governing formulas followed by step-by-step solved numerical examples and highlighted final answers.',
+                  },
+                ] as const
+              ).map((starter) => (
+                <button
+                  key={starter.label}
+                  type="button"
+                  onClick={() => {
+                    setPrompt(starter.text);
+                    setDeckType(starter.deckType);
+                    setBilingualMcq(starter.bi);
+                  }}
+                  className="px-2.5 py-1 rounded border border-[#E2E5EB] bg-[#F8FAFC] hover:border-[#1E40AF]/40 hover:bg-[#EEF2FF] text-[11px] font-medium text-[#334155] hover:text-[#1E40AF] transition-colors"
+                >
+                  {starter.label}
+                </button>
+              ))}
+            </div>
+
             <div className="mt-4 pt-4 border-t border-[#ECEFF4] flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
                 <label className="flex items-center gap-2 text-xs text-[#334155] cursor-pointer select-none">
@@ -818,16 +890,40 @@ export default function BuilderView({
       </div>
 
       {/* Recent Decks Library */}
-      {recentDecks.length > 0 && (
+      {(recentDecks.length > 0 || onImportDeck) && (
         <section className="mt-12 pt-8 border-t border-[#E2E5EB]">
-          <div className="flex items-baseline justify-between mb-4">
-            <h2 className="font-display text-xl font-semibold text-[#111827]">
-              Saved decks
-            </h2>
-            <span className="text-xs text-[#64748B] tabular-nums">
-              {recentDecks.length} stored locally
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div className="flex items-baseline gap-3">
+              <h2 className="font-display text-xl font-semibold text-[#111827]">
+                Saved decks
+              </h2>
+              <span className="text-xs text-[#64748B] tabular-nums">
+                {recentDecks.length} stored locally
+              </span>
+            </div>
+            {onImportDeck && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => importDeckRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4DAE3] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#334155]"
+                >
+                  <FolderUp className="h-3.5 w-3.5 text-[#1E40AF]" />
+                  Import .boarddeck.json
+                </button>
+                <input
+                  ref={importDeckRef}
+                  type="file"
+                  accept=".json,.boarddeck.json,application/json"
+                  onChange={handleImportDeckFile}
+                  className="hidden"
+                />
+              </div>
+            )}
           </div>
+          {importError && (
+            <p className="mb-3 text-xs text-[#DC2626]">{importError}</p>
+          )}
           {/* Mobile card list */}
           <div className="sm:hidden space-y-2.5">
             {recentDecks.map((d) => (
@@ -841,7 +937,7 @@ export default function BuilderView({
                       {d.title}
                     </h3>
                     <p className="text-xs text-[#64748B] mt-0.5 truncate">
-                      {d.subject} · {d.brandKit.palette.name}
+                      {[d.subject, d.brandKit.palette.name].filter(Boolean).join(' · ')}
                     </p>
                   </div>
                   <span className="shrink-0 text-xs font-mono tabular-nums text-[#334155] bg-[#F1F5F9] px-2 py-0.5 rounded-md">
@@ -852,7 +948,7 @@ export default function BuilderView({
                   <span className="text-[11px] text-[#64748B] capitalize">
                     {d.deckType.replace('-', ' ')}
                   </span>
-                  <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-3.5">
                     <button
                       type="button"
                       onClick={() => onSelectDeck(d)}
@@ -860,6 +956,15 @@ export default function BuilderView({
                     >
                       Open
                     </button>
+                    {onDuplicateRecentDeck && (
+                      <button
+                        type="button"
+                        onClick={() => onDuplicateRecentDeck(d)}
+                        className="text-xs text-[#525B6C] hover:text-[#111827]"
+                      >
+                        Duplicate
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onDeleteRecentDeck(d.id)}
@@ -890,7 +995,7 @@ export default function BuilderView({
                 {recentDecks.map((d) => (
                   <tr key={d.id} className="hover:bg-[#F8FAFC] transition-colors">
                     <td className="py-3 px-4 font-medium text-[#111827]">{d.title}</td>
-                    <td className="py-3 px-4 text-[#525B6C]">{d.subject}</td>
+                    <td className="py-3 px-4 text-[#525B6C]">{d.subject || '—'}</td>
                     <td className="py-3 px-4 text-[#525B6C] capitalize">
                       {d.deckType.replace('-', ' ')}
                     </td>
@@ -902,10 +1007,21 @@ export default function BuilderView({
                       <button
                         type="button"
                         onClick={() => onSelectDeck(d)}
-                        className="text-xs font-semibold text-[#1E40AF] hover:underline mr-4"
+                        className="text-xs font-semibold text-[#1E40AF] hover:underline mr-3.5"
                       >
                         Open
                       </button>
+                      {onDuplicateRecentDeck && (
+                        <button
+                          type="button"
+                          onClick={() => onDuplicateRecentDeck(d)}
+                          title="Make a copy"
+                          className="inline-flex items-center gap-1 text-xs text-[#525B6C] hover:text-[#111827] mr-3.5"
+                        >
+                          <Copy className="h-3 w-3" />
+                          Copy
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onDeleteRecentDeck(d.id)}

@@ -1,7 +1,13 @@
 import { jsPDF } from 'jspdf';
 import PptxGenJS from 'pptxgenjs';
 import { GeneratedDeck, Slide } from '../types/deck';
-import { getResolvedMcq, joinInlineBilingualOption, normalizeFontScale } from './mcqHelpers';
+import {
+  getResolvedMcq,
+  getResolvedMcqHi,
+  joinInlineBilingualOption,
+  normalizeCompareText,
+  normalizeFontScale,
+} from './mcqHelpers';
 import { ResolvedSlideTheme, resolveSlideTheme } from './themeTokens';
 
 function cleanHex(hex: string): string {
@@ -300,17 +306,21 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
           // Skip invalid logo
         }
       }
-      s.addText(slide.kicker || `${instituteName}  ·  ${classLabel}`, {
-        x: logoDataUrl ? marginX + 1.15 : marginX,
-        y: 2.0,
-        w: 10.5,
-        h: 0.4,
-        fontFace: bodyFont,
-        fontSize: 13,
-        bold: true,
-        color: primary,
-        fit: 'shrink',
-      });
+      const titleKicker =
+        slide.kicker || [instituteName, classLabel].filter(Boolean).join('  ·  ');
+      if (titleKicker) {
+        s.addText(titleKicker, {
+          x: logoDataUrl ? marginX + 1.15 : marginX,
+          y: 2.0,
+          w: 10.5,
+          h: 0.4,
+          fontFace: bodyFont,
+          fontSize: 13,
+          bold: true,
+          color: primary,
+          fit: 'shrink',
+        });
+      }
       s.addText(slide.title, {
         x: marginX,
         y: 2.48,
@@ -348,16 +358,19 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         fill: { color: primary },
         line: { type: 'none' },
       });
-      s.addText(`${deck.subject}   ·   ${instructorName || instituteName}`, {
-        x: marginX,
-        y: 5.75,
-        w: 9.5,
-        h: 0.4,
-        fontFace: bodyFont,
-        fontSize: 12,
-        color: muted,
-        fit: 'shrink',
-      });
+      const titleMeta = [deck.subject, instructorName].filter(Boolean).join('   ·   ');
+      if (titleMeta) {
+        s.addText(titleMeta, {
+          x: marginX,
+          y: 5.75,
+          w: 9.5,
+          h: 0.4,
+          fontFace: bodyFont,
+          fontSize: 12,
+          color: muted,
+          fit: 'shrink',
+        });
+      }
     } else if (slide.layout === 'section') {
       if (theme.isBookend) {
         s.addShape('rect', {
@@ -1565,20 +1578,22 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         });
       };
 
-      const enOpts = slide.options || [];
-      const hiOpts = slide.optionsHi && slide.optionsHi.length > 0 ? slide.optionsHi : enOpts;
+      const resolvedEnBi = getResolvedMcq(slide);
+      const resolvedHiBi = getResolvedMcqHi(slide);
+      const enOpts = resolvedEnBi.options;
+      const hiOpts = resolvedHiBi.optionsHi.length > 0 ? resolvedHiBi.optionsHi : enOpts;
       renderLangColumn(
         leftX,
         'हिन्दी',
         primary,
-        slide.questionTextHi || slide.questionText || slide.subtitle || '',
+        resolvedHiBi.questionTextHi || resolvedEnBi.questionText || slide.subtitle || '',
         hiOpts,
       );
       renderLangColumn(
         rightX,
         'English',
         accent,
-        slide.questionText || slide.subtitle || slide.questionTextHi || '',
+        resolvedEnBi.questionText || resolvedHiBi.questionTextHi || slide.subtitle || '',
         enOpts.length > 0 ? enOpts : hiOpts,
       );
 
@@ -1661,23 +1676,34 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         color: primary,
       });
 
-      const hiStem = latexToReadable((slide.questionTextHi || '').trim());
+      const resolvedHi = getResolvedMcqHi(slide);
+      const hiStem = latexToReadable(resolvedHi.questionTextHi);
       const enStem = latexToReadable(resolvedEn.questionText);
       const showBothStems =
-        Boolean(hiStem) && Boolean(enStem) && hiStem.toLowerCase() !== enStem.toLowerCase();
+        Boolean(hiStem) &&
+        Boolean(enStem) &&
+        normalizeCompareText(hiStem) !== normalizeCompareText(enStem);
 
       let curY = 0.72;
       const primaryStem = hiStem || enStem;
-      const hiH = showBothStems ? 0.56 : 0.88;
+      const combinedLen = primaryStem.length + (showBothStems ? enStem.length : 0);
+      const primaryH = showBothStems
+        ? combinedLen > 320
+          ? 1.05
+          : combinedLen > 180
+            ? 0.82
+            : 0.6
+        : 0.95;
       s.addText(primaryStem, {
         x: marginX,
         y: curY,
         w: contentW,
-        h: hiH,
+        h: primaryH,
         fontFace: bodyFont,
-        fontSize: pptxFontSizeForLength(primaryStem.length, 16.5, 11, [
-          [80, 14.5],
-          [140, 12.5],
+        fontSize: pptxFontSizeForLength(primaryStem.length, 15.5, 9.5, [
+          [90, 13.5],
+          [170, 11.5],
+          [260, 10],
         ]),
         bold: true,
         color: text,
@@ -1685,18 +1711,20 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
         wrap: true,
         fit: 'shrink',
       });
-      curY += hiH + 0.04;
+      curY += primaryH + 0.05;
 
       if (showBothStems) {
+        const enH = combinedLen > 320 ? 0.95 : combinedLen > 180 ? 0.76 : 0.56;
         s.addText(enStem, {
           x: marginX,
           y: curY,
           w: contentW,
-          h: 0.52,
+          h: enH,
           fontFace: bodyFont,
-          fontSize: pptxFontSizeForLength(enStem.length, 14.5, 10.5, [
-            [90, 13],
-            [150, 11.5],
+          fontSize: pptxFontSizeForLength(enStem.length, 13.5, 9, [
+            [90, 12],
+            [170, 10.5],
+            [260, 9.2],
           ]),
           bold: true,
           color: text,
@@ -1704,14 +1732,14 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
           wrap: true,
           fit: 'shrink',
         });
-        curY += 0.58;
+        curY += enH + 0.06;
       }
 
       const labels = ['A', 'B', 'C', 'D'] as const;
-      const optH = 0.42;
-      const optGap = 0.06;
+      const optH = combinedLen > 280 ? 0.36 : 0.42;
+      const optGap = 0.05;
       labels.forEach((lbl) => {
-        const hiOpt = latexToReadable(slide.optionsHi?.find((o) => o.label === lbl)?.text || '');
+        const hiOpt = latexToReadable(resolvedHi.optionsHi.find((o) => o.label === lbl)?.text || '');
         const enOpt = latexToReadable(resolvedEn.options.find((o) => o.label === lbl)?.text || '');
         const optText = joinInlineBilingualOption(hiOpt, enOpt);
         if (!optText) return;
@@ -2052,16 +2080,19 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
     }
 
     if (!hideFooterOnBookend) {
-      s.addText(`${footerText || instituteName}  ·  ${classLabel}`, {
-        x: marginX,
-        y: 6.96,
-        w: 9.8,
-        h: 0.34,
-        fontFace: bodyFont,
-        fontSize: 10,
-        color: muted,
-        fit: 'shrink',
-      });
+      const pptxFooter = [footerText || instituteName, classLabel].filter(Boolean).join('  ·  ');
+      if (pptxFooter) {
+        s.addText(pptxFooter, {
+          x: marginX,
+          y: 6.96,
+          w: 9.8,
+          h: 0.34,
+          fontFace: bodyFont,
+          fontSize: 10,
+          color: muted,
+          fit: 'shrink',
+        });
+      }
       s.addText(`${idx + 1} / ${total}`, {
         x: 11.2,
         y: 6.96,
@@ -2455,18 +2486,20 @@ function renderSlideToCanvas(
       drawImageContain(ctx, logoImg, 56, 62, 60, 60);
       textX = 132;
     }
-    const instLine = slide.kicker || `${instituteName}  ·  ${classLabel}`;
-    const instBlock = fitTextBlock(ctx, instLine, PDF_W - textX - 64, 28, {
-      weight: '600',
-      family: bodyFam,
-      maxFontSize: 12,
-      minFontSize: 9,
-      maxLines: 1,
-    });
-    drawFittedLines(ctx, instBlock, textX, logoImg ? 82 : 148, theme.slideAccent, {
-      weight: '600',
-      family: bodyFam,
-    });
+    const instLine = slide.kicker || [instituteName, classLabel].filter(Boolean).join('  ·  ');
+    if (instLine) {
+      const instBlock = fitTextBlock(ctx, instLine, PDF_W - textX - 64, 28, {
+        weight: '600',
+        family: bodyFam,
+        maxFontSize: 12,
+        minFontSize: 9,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, instBlock, textX, logoImg ? 82 : 148, theme.slideAccent, {
+        weight: '600',
+        family: bodyFam,
+      });
+    }
 
     const titleBlock = fitTextBlock(ctx, slide.title, 780, 175, {
       weight: '700',
@@ -2498,14 +2531,17 @@ function renderSlideToCanvas(
     drawRoundRect(ctx, 56, 408, 64, 4, 2);
     ctx.fill();
 
-    const metaBlock = fitTextBlock(
-      ctx,
-      `${deck.subject}  ·  ${instructorName || instituteName}`,
-      780,
-      28,
-      { weight: '400', family: bodyFam, maxFontSize: 12, minFontSize: 9.5, maxLines: 1 },
-    );
-    drawFittedLines(ctx, metaBlock, 56, 428, theme.textMuted, { family: bodyFam });
+    const metaLine = [deck.subject, instructorName].filter(Boolean).join('  ·  ');
+    if (metaLine) {
+      const metaBlock = fitTextBlock(
+        ctx,
+        metaLine,
+        780,
+        28,
+        { weight: '400', family: bodyFam, maxFontSize: 12, minFontSize: 9.5, maxLines: 1 },
+      );
+      drawFittedLines(ctx, metaBlock, 56, 428, theme.textMuted, { family: bodyFam });
+    }
   } else if (slide.layout === 'section') {
     if (theme.isBookend) {
       ctx.fillStyle = theme.slideAccent;
@@ -3566,20 +3602,22 @@ function renderSlideToCanvas(
       });
     };
 
-    const enOpts = slide.options || [];
-    const hiOpts = slide.optionsHi && slide.optionsHi.length > 0 ? slide.optionsHi : enOpts;
+    const resolvedEnBi = getResolvedMcq(slide);
+    const resolvedHiBi = getResolvedMcqHi(slide);
+    const enOpts = resolvedEnBi.options;
+    const hiOpts = resolvedHiBi.optionsHi.length > 0 ? resolvedHiBi.optionsHi : enOpts;
     drawLangColumn(
       leftX,
       'हिन्दी',
       theme.slideAccent,
-      slide.questionTextHi || slide.questionText || slide.subtitle || '',
+      resolvedHiBi.questionTextHi || resolvedEnBi.questionText || slide.subtitle || '',
       hiOpts,
     );
     drawLangColumn(
       rightX,
       'English',
       theme.secondaryAccent,
-      slide.questionText || slide.subtitle || slide.questionTextHi || '',
+      resolvedEnBi.questionText || resolvedHiBi.questionTextHi || slide.subtitle || '',
       enOpts.length > 0 ? enOpts : hiOpts,
     );
 
@@ -3654,21 +3692,31 @@ function renderSlideToCanvas(
     ctx.textBaseline = 'top';
     ctx.fillText(kickerParts.join('  '), 52, 34);
 
-    const hiStem = latexToReadable((slide.questionTextHi || '').trim());
+    const resolvedHi = getResolvedMcqHi(slide);
+    const hiStem = latexToReadable(resolvedHi.questionTextHi);
     const enStem = latexToReadable(resolvedEn.questionText);
     const showBothStems =
-      Boolean(hiStem) && Boolean(enStem) && hiStem.toLowerCase() !== enStem.toLowerCase();
+      Boolean(hiStem) &&
+      Boolean(enStem) &&
+      normalizeCompareText(hiStem) !== normalizeCompareText(enStem);
 
     let curY = 56;
     const primaryStem = hiStem || enStem;
-    const hiBlock = fitTextBlock(ctx, primaryStem, 856, showBothStems ? 46 : 74, {
-      weight: '700',
-      family: displayFam,
-      maxFontSize: 16.5,
-      minFontSize: 11,
-      lineHeightRatio: 1.32,
-      maxLines: 2,
-    });
+    const combinedLen = primaryStem.length + (showBothStems ? enStem.length : 0);
+    const hiBlock = fitTextBlock(
+      ctx,
+      primaryStem,
+      856,
+      showBothStems ? (combinedLen > 280 ? 96 : 64) : 92,
+      {
+        weight: '700',
+        family: displayFam,
+        maxFontSize: combinedLen > 280 ? 12.5 : combinedLen > 160 ? 14.5 : 16.5,
+        minFontSize: 8.5,
+        lineHeightRatio: 1.28,
+        maxLines: 7,
+      },
+    );
     drawFittedLines(ctx, hiBlock, 52, curY, theme.text, {
       weight: '700',
       family: displayFam,
@@ -3676,28 +3724,28 @@ function renderSlideToCanvas(
     curY += hiBlock.totalHeight + 6;
 
     if (showBothStems) {
-      const enBlock = fitTextBlock(ctx, enStem, 856, 40, {
+      const enBlock = fitTextBlock(ctx, enStem, 856, combinedLen > 280 ? 90 : 60, {
         weight: '600',
         family: bodyFam,
-        maxFontSize: 14.5,
-        minFontSize: 10.5,
-        lineHeightRatio: 1.28,
-        maxLines: 2,
+        maxFontSize: combinedLen > 280 ? 11 : combinedLen > 160 ? 12.5 : 14.5,
+        minFontSize: 8,
+        lineHeightRatio: 1.26,
+        maxLines: 7,
       });
       drawFittedLines(ctx, enBlock, 52, curY, theme.text, {
         weight: '600',
         family: bodyFam,
       });
-      curY += enBlock.totalHeight + 12;
+      curY += enBlock.totalHeight + 10;
     } else {
-      curY += 10;
+      curY += 8;
     }
 
     const labels = ['A', 'B', 'C', 'D'] as const;
-    const optH = 29;
-    const optGap = 5;
+    const optH = combinedLen > 280 ? 24 : 29;
+    const optGap = combinedLen > 280 ? 4 : 5;
     labels.forEach((lbl) => {
-      const hiOpt = latexToReadable(slide.optionsHi?.find((o) => o.label === lbl)?.text || '');
+      const hiOpt = latexToReadable(resolvedHi.optionsHi.find((o) => o.label === lbl)?.text || '');
       const enOpt = latexToReadable(resolvedEn.options.find((o) => o.label === lbl)?.text || '');
       const optText = joinInlineBilingualOption(hiOpt, enOpt);
       if (!optText) return;
@@ -3993,7 +4041,10 @@ function renderSlideToCanvas(
     ctx.fillStyle = theme.textMuted;
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.fillText(`${footerText || instituteName}  ·  ${classLabel}`, 52, 518, 760);
+    const canvasFooter = [footerText || instituteName, classLabel].filter(Boolean).join('  ·  ');
+    if (canvasFooter) {
+      ctx.fillText(canvasFooter, 52, 518, 760);
+    }
 
     ctx.font = `500 10px ${MONO_FAMILY}`;
     ctx.textAlign = 'right';
@@ -4198,7 +4249,7 @@ export function generateSlideSvg(
       ${bars}
       ${ch.sourceNote ? `<text x="104" y="924" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml(ch.sourceNote)}</text>` : ''}
       <line x1="0" y1="992" x2="1920" y2="992" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
-      <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml(`${footerText || instituteName}  ·  ${classLabel}`)}</text>
+      <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml([footerText || instituteName, classLabel].filter(Boolean).join('  ·  '))}</text>
       <text x="1816" y="1038" text-anchor="end" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${safeIdx + 1} / ${deck.slides.length}</text>
     `;
   } else {
@@ -4210,7 +4261,7 @@ export function generateSlideSvg(
       ${slide.quoteText ? `<text x="960" y="520" text-anchor="middle" font-family="${displayFam}" font-size="48" font-weight="700" fill="${theme.text}">${escapeXml(slide.quoteText)}</text>` : ''}
       ${slide.callout ? `<rect x="104" y="846" width="1712" height="112" rx="18" fill="${theme.calloutBg}"/><text x="144" y="914" font-family="${bodyFam}" font-size="26" font-weight="500" fill="${theme.calloutText}">${escapeXml(slide.callout)}</text>` : ''}
       <line x1="0" y1="992" x2="1920" y2="992" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
-      <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml(`${footerText || instituteName}  ·  ${classLabel}`)}</text>
+      <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml([footerText || instituteName, classLabel].filter(Boolean).join('  ·  '))}</text>
       <text x="1816" y="1038" text-anchor="end" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${safeIdx + 1} / ${deck.slides.length}</text>
     `;
   }

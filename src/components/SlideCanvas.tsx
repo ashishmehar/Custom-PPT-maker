@@ -1,7 +1,15 @@
 import { Image as ImageIcon } from 'lucide-react';
-import { BrandKit, ChartData, Slide } from '../types/deck';
-import { getResolvedMcq, joinInlineBilingualOption, normalizeFontScale } from '../utils/mcqHelpers';
+import { useState } from 'react';
+import { BrandKit, ChartData, McqOption, Slide } from '../types/deck';
+import {
+  getResolvedMcq,
+  getResolvedMcqHi,
+  joinInlineBilingualOption,
+  normalizeCompareText,
+  normalizeFontScale,
+} from '../utils/mcqHelpers';
 import { resolveSlideTheme } from '../utils/themeTokens';
+import InlineEditText from './InlineEditText';
 import MathBlock from './MathBlock';
 
 interface SlideCanvasProps {
@@ -11,6 +19,8 @@ interface SlideCanvasProps {
   brandKit: BrandKit;
   showAnswer?: boolean;
   compact?: boolean;
+  editable?: boolean;
+  onUpdateSlide?: (patch: Partial<Slide>) => void;
 }
 
 /**
@@ -61,6 +71,8 @@ function SlideHeader({
   showAccentRule,
   compact,
   fontScale = 1.1,
+  editable = false,
+  onUpdateSlide,
 }: {
   kicker?: string;
   title: string;
@@ -74,38 +86,55 @@ function SlideHeader({
   showAccentRule?: boolean;
   compact?: boolean;
   fontScale?: number;
+  editable?: boolean;
+  onUpdateSlide?: (patch: Partial<Slide>) => void;
 }) {
   const fs = (px: number) => (compact ? undefined : `${Math.round(px * fontScale * 10) / 10}px`);
+  const canEdit = Boolean(editable && !compact && onUpdateSlide);
   return (
     <div className="flex items-start justify-between gap-3 shrink-0">
-      <div className="min-w-0">
-        {kicker && (
-          <div
+      <div className="min-w-0 flex-1">
+        {(kicker || canEdit) && (
+          <InlineEditText
+            as="div"
+            value={kicker || ''}
+            editable={canEdit}
+            placeholder="Add label"
+            ariaLabel="Slide label"
+            onChange={(next) => onUpdateSlide?.({ kicker: next })}
             className={compact ? 'text-[5.5px] font-semibold mb-0.5' : 'font-semibold mb-1'}
             style={{ color: accentColor, fontSize: fs(12.5) }}
-          >
-            {kicker}
-          </div>
+          />
         )}
-        <h3
+        <InlineEditText
+          as="h3"
+          value={title}
+          editable={canEdit}
+          multiline
+          placeholder="Click to add title"
+          ariaLabel="Slide title"
+          onChange={(next) => onUpdateSlide?.({ title: next })}
           className={`font-bold leading-tight break-words ${compact ? 'text-[8.5px] truncate' : ''}`}
           style={{ color: textColor, fontFamily: displayFont, fontSize: fs(26) }}
-        >
-          {title}
-        </h3>
+        />
         {showAccentRule && !compact && (
           <div
             className="mt-2 h-[2.5px] w-10 rounded-full"
             style={{ backgroundColor: accentColor }}
           />
         )}
-        {subtitle && !compact && (
-          <p
+        {(subtitle || (canEdit && subtitle !== undefined && subtitle !== '')) && !compact && (
+          <InlineEditText
+            as="p"
+            value={subtitle || ''}
+            editable={canEdit}
+            multiline
+            placeholder="Click to add subtitle"
+            ariaLabel="Slide subtitle"
+            onChange={(next) => onUpdateSlide?.({ subtitle: next })}
             className="mt-1.5 leading-snug"
             style={{ color: mutedColor, fontSize: fs(14) }}
-          >
-            {subtitle}
-          </p>
+          />
         )}
       </div>
       {logoDataUrl && !compact && (
@@ -399,12 +428,38 @@ export default function SlideCanvas({
   brandKit,
   showAnswer = true,
   compact = false,
+  editable = false,
+  onUpdateSlide,
 }: SlideCanvasProps) {
   const { palette, instituteName, classLabel, footerText, logoDataUrl, instructorName, subject } =
     brandKit;
   const theme = resolveSlideTheme(palette, slide, slideNumber - 1);
   const fontScale = normalizeFontScale(brandKit.fontScale);
   const fs = (px: number) => (compact ? undefined : `${Math.round(px * fontScale * 10) / 10}px`);
+  const canEdit = Boolean(editable && !compact && onUpdateSlide);
+  const [editingStackedOpt, setEditingStackedOpt] = useState<'A' | 'B' | 'C' | 'D' | null>(null);
+
+  const patchOptionList = (
+    field: 'options' | 'optionsHi',
+    label: McqOption['label'],
+    text: string,
+  ) => {
+    if (!onUpdateSlide) return;
+    const base: McqOption[] =
+      slide[field] && slide[field]!.length > 0
+        ? slide[field]!
+        : [
+            { label: 'A', text: '' },
+            { label: 'B', text: '' },
+            { label: 'C', text: '' },
+            { label: 'D', text: '' },
+          ];
+    const hasLabel = base.some((o) => o.label === label);
+    const updated = hasLabel
+      ? base.map((o) => (o.label === label ? { ...o, text } : o))
+      : [...base, { label, text }];
+    onUpdateSlide({ [field]: updated } as Partial<Slide>);
+  };
 
   const scaleClass = compact
     ? 'text-[7px] leading-snug'
@@ -465,16 +520,27 @@ export default function SlideCanvas({
                   }
                 />
               )}
-              <div
+              <InlineEditText
+                as="div"
+                value={slide.kicker || [instituteName, classLabel].filter(Boolean).join(' · ')}
+                editable={canEdit}
+                placeholder="Institute · Class"
+                ariaLabel="Cover label"
+                onChange={(next) => onUpdateSlide?.({ kicker: next })}
                 className={`font-semibold tracking-wide ${
                   compact ? 'text-[6px]' : ''
                 }`}
                 style={{ color: theme.slideAccent, fontSize: fs(13) }}
-              >
-                {slide.kicker || `${instituteName} · ${classLabel}`}
-              </div>
+              />
             </div>
-            <h2
+            <InlineEditText
+              as="h2"
+              value={slide.title}
+              editable={canEdit}
+              multiline
+              placeholder="Click to add presentation title"
+              ariaLabel="Presentation title"
+              onChange={(next) => onUpdateSlide?.({ title: next })}
               className={`font-bold tracking-tight ${
                 compact ? 'text-[11px] leading-tight mb-1' : 'leading-[1.16] mb-4'
               }`}
@@ -484,26 +550,32 @@ export default function SlideCanvas({
                 fontSize: fs(39),
                 textWrap: 'balance',
               }}
-            >
-              {slide.title}
-            </h2>
-            {slide.subtitle && (
-              <p
+            />
+            {(slide.subtitle || canEdit) && (
+              <InlineEditText
+                as="p"
+                value={slide.subtitle || ''}
+                editable={canEdit}
+                multiline
+                placeholder="Click to add subtitle"
+                ariaLabel="Presentation subtitle"
+                onChange={(next) => onUpdateSlide?.({ subtitle: next })}
                 className={compact ? 'text-[6.5px] line-clamp-2' : 'max-w-2xl leading-snug'}
                 style={{ color: theme.textMuted, fontSize: fs(17) }}
-              >
-                {slide.subtitle}
-              </p>
+              />
             )}
             <div
               className={compact ? 'mt-2 h-[2px] w-6' : 'mt-7 h-[3.5px] w-14 rounded-full'}
               style={{ backgroundColor: theme.slideAccent }}
             />
-            {!compact && (
+            {!compact && (subject || instructorName) && (
               <div className="mt-4" style={{ color: theme.textMuted, fontSize: fs(13) }}>
-                {subject}
-                <span className="mx-2 opacity-60">·</span>
-                {instructorName || instituteName}
+                {[subject, instructorName].filter(Boolean).map((part, i) => (
+                  <span key={`${part}-${i}`}>
+                    {i > 0 && <span className="mx-2 opacity-60">·</span>}
+                    {part}
+                  </span>
+                ))}
               </div>
             )}
           </div>
@@ -518,15 +590,26 @@ export default function SlideCanvas({
                 style={{ backgroundColor: theme.slideAccent }}
               />
             )}
-            <div
+            <InlineEditText
+              as="div"
+              value={slide.kicker || 'Section'}
+              editable={canEdit}
+              placeholder="Section"
+              ariaLabel="Section label"
+              onChange={(next) => onUpdateSlide?.({ kicker: next })}
               className={
                 compact ? 'text-[5.5px] font-semibold mb-1' : 'font-semibold mb-3'
               }
               style={{ color: theme.slideAccent, fontSize: fs(13) }}
-            >
-              {slide.kicker || 'Section'}
-            </div>
-            <h2
+            />
+            <InlineEditText
+              as="h2"
+              value={slide.title}
+              editable={canEdit}
+              multiline
+              placeholder="Click to add section title"
+              ariaLabel="Section title"
+              onChange={(next) => onUpdateSlide?.({ title: next })}
               className={`font-bold ${
                 compact ? 'text-[10px]' : 'max-w-3xl leading-tight'
               }`}
@@ -536,16 +619,19 @@ export default function SlideCanvas({
                 fontSize: fs(40),
                 textWrap: 'balance',
               }}
-            >
-              {slide.title}
-            </h2>
-            {slide.subtitle && (
-              <p
+            />
+            {(slide.subtitle || canEdit) && (
+              <InlineEditText
+                as="p"
+                value={slide.subtitle || ''}
+                editable={canEdit}
+                multiline
+                placeholder="Click to add subtitle"
+                ariaLabel="Section subtitle"
+                onChange={(next) => onUpdateSlide?.({ subtitle: next })}
                 className={compact ? 'text-[6px] mt-1 max-w-[85%]' : 'mt-4 max-w-xl leading-snug'}
                 style={{ color: theme.textMuted, fontSize: fs(17) }}
-              >
-                {slide.subtitle}
-              </p>
+              />
             )}
           </div>
         )}
@@ -557,7 +643,14 @@ export default function SlideCanvas({
               className={compact ? 'mb-2 h-[2px] w-5' : 'mb-6 h-[3.5px] w-12 rounded-full'}
               style={{ backgroundColor: theme.slideAccent }}
             />
-            <h2
+            <InlineEditText
+              as="h2"
+              value={slide.title}
+              editable={canEdit}
+              multiline
+              placeholder="Click to add closing title"
+              ariaLabel="Closing title"
+              onChange={(next) => onUpdateSlide?.({ title: next })}
               className={`font-bold ${
                 compact ? 'text-[11px]' : 'leading-tight'
               }`}
@@ -567,16 +660,19 @@ export default function SlideCanvas({
                 fontSize: fs(42),
                 textWrap: 'balance',
               }}
-            >
-              {slide.title}
-            </h2>
-            {slide.subtitle && (
-              <p
+            />
+            {(slide.subtitle || canEdit) && (
+              <InlineEditText
+                as="p"
+                value={slide.subtitle || ''}
+                editable={canEdit}
+                multiline
+                placeholder="Click to add subtitle"
+                ariaLabel="Closing subtitle"
+                onChange={(next) => onUpdateSlide?.({ subtitle: next })}
                 className={compact ? 'text-[6px] mt-1 max-w-[85%]' : 'mt-4 max-w-xl leading-snug'}
                 style={{ color: theme.textMuted, fontSize: fs(17) }}
-              >
-                {slide.subtitle}
-              </p>
+              />
             )}
           </div>
         )}
@@ -597,6 +693,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
 
             <div
@@ -627,7 +725,21 @@ export default function SlideCanvas({
                 }}
               >
                 {slide.leftPanel?.eyebrow && (
-                  <div
+                  <InlineEditText
+                    as="div"
+                    value={slide.leftPanel.eyebrow}
+                    editable={canEdit}
+                    ariaLabel="Panel eyebrow"
+                    onChange={(next) =>
+                      onUpdateSlide?.({
+                        leftPanel: {
+                          title: slide.leftPanel?.title || '',
+                          body: slide.leftPanel?.body || '',
+                          variant: slide.leftPanel?.variant || 'dark',
+                          eyebrow: next,
+                        },
+                      })
+                    }
                     className={
                       compact ? 'text-[5px] font-semibold mb-0.5' : 'font-semibold mb-2'
                     }
@@ -638,34 +750,63 @@ export default function SlideCanvas({
                           : theme.slideAccent,
                       fontSize: fs(12),
                     }}
-                  >
-                    {slide.leftPanel.eyebrow}
-                  </div>
+                  />
                 )}
                 {slide.leftPanel?.title && (
-                  <div
+                  <InlineEditText
+                    as="div"
+                    value={slide.leftPanel.title}
+                    editable={canEdit}
+                    multiline
+                    ariaLabel="Panel title"
+                    onChange={(next) =>
+                      onUpdateSlide?.({
+                        leftPanel: {
+                          eyebrow: slide.leftPanel?.eyebrow || '',
+                          body: slide.leftPanel?.body || '',
+                          variant: slide.leftPanel?.variant || 'dark',
+                          title: next,
+                        },
+                      })
+                    }
                     className={
                       compact ? 'text-[7px] font-bold leading-tight' : 'font-bold leading-snug'
                     }
                     style={{ fontFamily: theme.displayFont, fontSize: fs(21) }}
-                  >
-                    {slide.leftPanel.title}
-                  </div>
+                  />
                 )}
                 {!compact && slide.leftPanel?.body && (
-                  <p
+                  <InlineEditText
+                    as="p"
+                    value={slide.leftPanel.body}
+                    editable={canEdit}
+                    multiline
+                    ariaLabel="Panel body"
+                    onChange={(next) =>
+                      onUpdateSlide?.({
+                        leftPanel: {
+                          eyebrow: slide.leftPanel?.eyebrow || '',
+                          title: slide.leftPanel?.title || '',
+                          variant: slide.leftPanel?.variant || 'dark',
+                          body: next,
+                        },
+                      })
+                    }
                     className="mt-3 leading-relaxed opacity-90 whitespace-pre-line"
                     style={{ fontSize: fs(13.5) }}
-                  >
-                    {slide.leftPanel.body}
-                  </p>
+                  />
                 )}
               </div>
 
               {/* Right 7-col content column */}
               <div className="col-span-7 flex flex-col justify-center min-w-0 overflow-hidden">
                 {slide.rightHeading && (
-                  <h4
+                  <InlineEditText
+                    as="h4"
+                    value={slide.rightHeading}
+                    editable={canEdit}
+                    ariaLabel="Right column heading"
+                    onChange={(next) => onUpdateSlide?.({ rightHeading: next })}
                     className={
                       compact ? 'text-[6.5px] font-bold mb-0.5' : 'font-bold mb-2 leading-snug'
                     }
@@ -674,17 +815,19 @@ export default function SlideCanvas({
                       fontFamily: theme.displayFont,
                       fontSize: fs(18.5),
                     }}
-                  >
-                    {slide.rightHeading}
-                  </h4>
+                  />
                 )}
                 {slide.rightBody && !compact && (
-                  <p
+                  <InlineEditText
+                    as="p"
+                    value={slide.rightBody}
+                    editable={canEdit}
+                    multiline
+                    ariaLabel="Right column body"
+                    onChange={(next) => onUpdateSlide?.({ rightBody: next })}
                     className="leading-relaxed mb-3.5 whitespace-pre-line"
                     style={{ color: theme.text, fontSize: fs(14) }}
-                  >
-                    {slide.rightBody}
-                  </p>
+                  />
                 )}
                 <ul className={compact ? 'space-y-0.5' : 'space-y-2.5'}>
                   {(slide.bullets || []).slice(0, compact ? 3 : 5).map((b, i) => (
@@ -701,7 +844,18 @@ export default function SlideCanvas({
                         }`}
                         style={{ backgroundColor: theme.slideAccent }}
                       />
-                      <span className={compact ? 'truncate' : 'leading-snug'}>{b}</span>
+                      <InlineEditText
+                        as="span"
+                        value={b}
+                        editable={canEdit}
+                        ariaLabel={`Bullet ${i + 1}`}
+                        onChange={(next) => {
+                          const updated = [...(slide.bullets || [])];
+                          updated[i] = next;
+                          onUpdateSlide?.({ bullets: updated });
+                        }}
+                        className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
+                      />
                     </li>
                   ))}
                 </ul>
@@ -726,6 +880,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
             <div
               className={`grid grid-cols-3 items-stretch my-auto ${
@@ -755,7 +911,17 @@ export default function SlideCanvas({
                     >
                       {card.marker || `0${i + 1}`}
                     </div>
-                    <div
+                    <InlineEditText
+                      as="div"
+                      value={card.title}
+                      editable={canEdit}
+                      ariaLabel={`Card ${i + 1} title`}
+                      onChange={(next) => {
+                        const nextCards = (slide.cards || []).map((c, idx) =>
+                          idx === i ? { ...c, title: next } : c,
+                        );
+                        onUpdateSlide?.({ cards: nextCards });
+                      }}
                       className={`font-bold leading-snug ${
                         compact ? 'text-[6.5px] truncate' : 'mb-2'
                       }`}
@@ -764,16 +930,23 @@ export default function SlideCanvas({
                         fontFamily: theme.displayFont,
                         fontSize: fs(17.5),
                       }}
-                    >
-                      {card.title}
-                    </div>
+                    />
                     {!compact && (
-                      <p
+                      <InlineEditText
+                        as="p"
+                        value={card.body}
+                        editable={canEdit}
+                        multiline
+                        ariaLabel={`Card ${i + 1} body`}
+                        onChange={(next) => {
+                          const nextCards = (slide.cards || []).map((c, idx) =>
+                            idx === i ? { ...c, body: next } : c,
+                          );
+                          onUpdateSlide?.({ cards: nextCards });
+                        }}
                         className="leading-relaxed"
                         style={{ color: theme.textMuted, fontSize: fs(13) }}
-                      >
-                        {card.body}
-                      </p>
+                      />
                     )}
                   </div>
                 );
@@ -798,6 +971,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
             <div
               className={`grid grid-cols-2 items-stretch my-auto ${
@@ -832,7 +1007,17 @@ export default function SlideCanvas({
                       {card.marker || `0${i + 1}`}
                     </div>
                     <div className="min-w-0">
-                      <div
+                      <InlineEditText
+                        as="div"
+                        value={card.title}
+                        editable={canEdit}
+                        ariaLabel={`Card ${i + 1} title`}
+                        onChange={(next) => {
+                          const nextCards = (slide.cards || []).map((c, idx) =>
+                            idx === i ? { ...c, title: next } : c,
+                          );
+                          onUpdateSlide?.({ cards: nextCards });
+                        }}
                         className={`font-bold leading-snug ${
                           compact ? 'text-[6.5px] truncate' : 'mb-1'
                         }`}
@@ -841,16 +1026,23 @@ export default function SlideCanvas({
                           fontFamily: theme.displayFont,
                           fontSize: fs(16.5),
                         }}
-                      >
-                        {card.title}
-                      </div>
+                      />
                       {!compact && (
-                        <p
+                        <InlineEditText
+                          as="p"
+                          value={card.body}
+                          editable={canEdit}
+                          multiline
+                          ariaLabel={`Card ${i + 1} body`}
+                          onChange={(next) => {
+                            const nextCards = (slide.cards || []).map((c, idx) =>
+                              idx === i ? { ...c, body: next } : c,
+                            );
+                            onUpdateSlide?.({ cards: nextCards });
+                          }}
                           className="leading-snug"
                           style={{ color: theme.textMuted, fontSize: fs(13) }}
-                        >
-                          {card.body}
-                        </p>
+                        />
                       )}
                     </div>
                   </div>
@@ -876,6 +1068,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
 
             <div className={`w-full my-auto ${compact ? 'pt-1' : 'pt-4'}`}>
@@ -902,7 +1096,17 @@ export default function SlideCanvas({
                           }
                           style={{ fontSize: fs(13) }}
                         >
-                          {hdr}
+                          <InlineEditText
+                            as="span"
+                            value={hdr}
+                            editable={canEdit}
+                            ariaLabel={`Table header ${hIdx + 1}`}
+                            onChange={(next) => {
+                              const nextHeaders = [...(slide.tableHeaders || [])];
+                              nextHeaders[hIdx] = next;
+                              onUpdateSlide?.({ tableHeaders: nextHeaders });
+                            }}
+                          />
                         </th>
                       ))}
                     </tr>
@@ -929,7 +1133,18 @@ export default function SlideCanvas({
                               fontSize: fs(12.8),
                             }}
                           >
-                            {cell}
+                            <InlineEditText
+                              as="span"
+                              value={cell}
+                              editable={canEdit}
+                              ariaLabel={`Row ${rIdx + 1} column ${cIdx + 1}`}
+                              onChange={(next) => {
+                                const nextRows = (slide.tableRows || []).map((r, ri) =>
+                                  ri === rIdx ? r.map((c, ci) => (ci === cIdx ? next : c)) : r,
+                                );
+                                onUpdateSlide?.({ tableRows: nextRows });
+                              }}
+                            />
                           </td>
                         ))}
                       </tr>
@@ -965,6 +1180,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
             <div className={`w-full my-auto ${compact ? 'pt-1' : 'pt-4'}`}>
               <SlideChartView
@@ -1022,6 +1239,8 @@ export default function SlideCanvas({
                 showAccentRule={slide.showAccentRule}
                 compact={compact}
                 fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
               />
               <div className={`relative w-full my-auto ${compact ? 'pt-2' : 'pt-8 pb-2'}`}>
                 {/* Horizontal connector line */}
@@ -1063,19 +1282,36 @@ export default function SlideCanvas({
                               {item.label}
                             </div>
                           )}
-                          <div
+                          <InlineEditText
+                            as="div"
+                            value={item.title}
+                            editable={canEdit}
+                            multiline
+                            ariaLabel={`Milestone ${idx + 1} title`}
+                            onChange={(next) => {
+                              const base = slide.timelineItems && slide.timelineItems.length > 0 ? slide.timelineItems : items;
+                              const nextItems = base.map((it, i) => (i === idx ? { ...it, title: next } : it));
+                              onUpdateSlide?.({ timelineItems: nextItems });
+                            }}
                             className={compact ? 'text-[5px] font-bold truncate' : 'font-bold leading-snug mb-1.5'}
                             style={{ color: theme.text, fontFamily: theme.displayFont, fontSize: fs(14.5) }}
-                          >
-                            {item.title}
-                          </div>
-                          {!compact && item.body && (
-                            <p
-                              className="leading-snug line-clamp-4"
+                          />
+                          {!compact && (item.body || canEdit) && (
+                            <InlineEditText
+                              as="p"
+                              value={item.body || ''}
+                              editable={canEdit}
+                              multiline
+                              placeholder="Add detail"
+                              ariaLabel={`Milestone ${idx + 1} detail`}
+                              onChange={(next) => {
+                                const base = slide.timelineItems && slide.timelineItems.length > 0 ? slide.timelineItems : items;
+                                const nextItems = base.map((it, i) => (i === idx ? { ...it, body: next } : it));
+                                onUpdateSlide?.({ timelineItems: nextItems });
+                              }}
+                              className="leading-snug"
                               style={{ color: theme.textMuted, fontSize: fs(12.2) }}
-                            >
-                              {item.body}
-                            </p>
+                            />
                           )}
                         </div>
                       </div>
@@ -1093,7 +1329,14 @@ export default function SlideCanvas({
                     fontSize: fs(13),
                   }}
                 >
-                  {slide.callout}
+                  <InlineEditText
+                    as="div"
+                    value={slide.callout}
+                    editable={canEdit}
+                    multiline
+                    ariaLabel="Callout note"
+                    onChange={(next) => onUpdateSlide?.({ callout: next })}
+                  />
                 </div>
               )}
             </div>
@@ -1126,6 +1369,8 @@ export default function SlideCanvas({
                 showAccentRule={slide.showAccentRule}
                 compact={compact}
                 fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
               />
               <div className={`grid ${cols} items-stretch my-auto ${compact ? 'gap-1 pt-1' : 'gap-5 pt-4 pb-2'}`}>
                 {stats.map((st, idx) => {
@@ -1143,7 +1388,16 @@ export default function SlideCanvas({
                         borderTopColor: accentCol,
                       }}
                     >
-                      <div
+                      <InlineEditText
+                        as="div"
+                        value={st.value}
+                        editable={canEdit}
+                        ariaLabel={`Stat ${idx + 1} value`}
+                        onChange={(next) => {
+                          const base = slide.stats && slide.stats.length > 0 ? slide.stats : stats;
+                          const nextStats = base.map((item, i) => (i === idx ? { ...item, value: next } : item));
+                          onUpdateSlide?.({ stats: nextStats });
+                        }}
                         className={`font-extrabold tabular-nums tracking-tight leading-none ${
                           compact ? 'text-[8px] truncate' : ''
                         }`}
@@ -1152,23 +1406,38 @@ export default function SlideCanvas({
                           fontFamily: theme.displayFont,
                           fontSize: fs(stats.length === 4 ? 30 : 38),
                         }}
-                      >
-                        {st.value}
-                      </div>
+                      />
                       <div className={compact ? 'mt-0.5' : 'mt-4'}>
-                        <div
+                        <InlineEditText
+                          as="div"
+                          value={st.label}
+                          editable={canEdit}
+                          multiline
+                          ariaLabel={`Stat ${idx + 1} label`}
+                          onChange={(next) => {
+                            const base = slide.stats && slide.stats.length > 0 ? slide.stats : stats;
+                            const nextStats = base.map((item, i) => (i === idx ? { ...item, label: next } : item));
+                            onUpdateSlide?.({ stats: nextStats });
+                          }}
                           className={`font-bold leading-snug ${compact ? 'text-[5.5px] truncate' : ''}`}
                           style={{ color: theme.text, fontSize: fs(15) }}
-                        >
-                          {st.label}
-                        </div>
-                        {!compact && st.detail && (
-                          <p
-                            className="mt-1.5 leading-snug line-clamp-3"
+                        />
+                        {!compact && (st.detail || canEdit) && (
+                          <InlineEditText
+                            as="p"
+                            value={st.detail || ''}
+                            editable={canEdit}
+                            multiline
+                            placeholder="Add detail"
+                            ariaLabel={`Stat ${idx + 1} detail`}
+                            onChange={(next) => {
+                              const base = slide.stats && slide.stats.length > 0 ? slide.stats : stats;
+                              const nextStats = base.map((item, i) => (i === idx ? { ...item, detail: next } : item));
+                              onUpdateSlide?.({ stats: nextStats });
+                            }}
+                            className="mt-1.5 leading-snug"
                             style={{ color: theme.textMuted, fontSize: fs(12.5) }}
-                          >
-                            {st.detail}
-                          </p>
+                          />
                         )}
                       </div>
                     </div>
@@ -1185,7 +1454,14 @@ export default function SlideCanvas({
                     fontSize: fs(13),
                   }}
                 >
-                  {slide.callout}
+                  <InlineEditText
+                    as="div"
+                    value={slide.callout}
+                    editable={canEdit}
+                    multiline
+                    ariaLabel="Callout note"
+                    onChange={(next) => onUpdateSlide?.({ callout: next })}
+                  />
                 </div>
               )}
             </div>
@@ -1217,6 +1493,8 @@ export default function SlideCanvas({
                 showAccentRule={slide.showAccentRule}
                 compact={compact}
                 fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
               />
               <div className={`flex items-stretch justify-between w-full my-auto ${compact ? 'gap-0.5 pt-1' : 'gap-2.5 pt-4 pb-2'}`}>
                 {steps.map((st, idx) => {
@@ -1237,19 +1515,36 @@ export default function SlideCanvas({
                         >
                           {st.badge || String(idx + 1)}
                         </div>
-                        <div
+                        <InlineEditText
+                          as="div"
+                          value={st.title}
+                          editable={canEdit}
+                          multiline
+                          ariaLabel={`Step ${idx + 1} title`}
+                          onChange={(next) => {
+                            const base = slide.flowSteps && slide.flowSteps.length > 0 ? slide.flowSteps : steps;
+                            const nextSteps = base.map((item, i) => (i === idx ? { ...item, title: next } : item));
+                            onUpdateSlide?.({ flowSteps: nextSteps });
+                          }}
                           className={`font-bold leading-snug ${compact ? 'text-[5.5px] truncate' : 'mb-1.5'}`}
                           style={{ color: theme.text, fontFamily: theme.displayFont, fontSize: fs(15) }}
-                        >
-                          {st.title}
-                        </div>
-                        {!compact && st.detail && (
-                          <p
-                            className="leading-snug line-clamp-4"
+                        />
+                        {!compact && (st.detail || canEdit) && (
+                          <InlineEditText
+                            as="p"
+                            value={st.detail || ''}
+                            editable={canEdit}
+                            multiline
+                            placeholder="Add detail"
+                            ariaLabel={`Step ${idx + 1} detail`}
+                            onChange={(next) => {
+                              const base = slide.flowSteps && slide.flowSteps.length > 0 ? slide.flowSteps : steps;
+                              const nextSteps = base.map((item, i) => (i === idx ? { ...item, detail: next } : item));
+                              onUpdateSlide?.({ flowSteps: nextSteps });
+                            }}
+                            className="leading-snug"
                             style={{ color: theme.textMuted, fontSize: fs(12.2) }}
-                          >
-                            {st.detail}
-                          </p>
+                          />
                         )}
                       </div>
                       {idx < steps.length - 1 && (
@@ -1274,7 +1569,14 @@ export default function SlideCanvas({
                     fontSize: fs(13),
                   }}
                 >
-                  {slide.callout}
+                  <InlineEditText
+                    as="div"
+                    value={slide.callout}
+                    editable={canEdit}
+                    multiline
+                    ariaLabel="Callout note"
+                    onChange={(next) => onUpdateSlide?.({ callout: next })}
+                  />
                 </div>
               )}
             </div>
@@ -1297,6 +1599,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
 
             <div
@@ -1344,7 +1648,13 @@ export default function SlideCanvas({
 
               <div className="col-span-6 flex flex-col justify-center min-w-0">
                 {slide.rightHeading && (
-                  <h4
+                  <InlineEditText
+                    as="h4"
+                    value={slide.rightHeading}
+                    editable={canEdit}
+                    multiline
+                    ariaLabel="Right column heading"
+                    onChange={(next) => onUpdateSlide?.({ rightHeading: next })}
                     className={
                       compact ? 'text-[6.5px] font-bold mb-0.5' : 'font-bold mb-2 leading-snug'
                     }
@@ -1353,17 +1663,19 @@ export default function SlideCanvas({
                       fontFamily: theme.displayFont,
                       fontSize: fs(19.5),
                     }}
-                  >
-                    {slide.rightHeading}
-                  </h4>
+                  />
                 )}
                 {slide.rightBody && !compact && (
-                  <p
+                  <InlineEditText
+                    as="p"
+                    value={slide.rightBody}
+                    editable={canEdit}
+                    multiline
+                    ariaLabel="Right column body"
+                    onChange={(next) => onUpdateSlide?.({ rightBody: next })}
                     className="leading-relaxed mb-3.5"
                     style={{ color: theme.textMuted, fontSize: fs(13.5) }}
-                  >
-                    {slide.rightBody}
-                  </p>
+                  />
                 )}
                 <ul className={compact ? 'space-y-0.5' : 'space-y-2'}>
                   {(slide.bullets || []).slice(0, compact ? 3 : 4).map((b, i) => (
@@ -1380,7 +1692,19 @@ export default function SlideCanvas({
                         }`}
                         style={{ backgroundColor: palette.accent }}
                       />
-                      <span className={compact ? 'truncate' : ''}>{b}</span>
+                      <InlineEditText
+                        as="span"
+                        value={b}
+                        editable={canEdit}
+                        multiline
+                        ariaLabel={`Bullet ${i + 1}`}
+                        onChange={(next) => {
+                          const updated = [...(slide.bullets || [])];
+                          updated[i] = next;
+                          onUpdateSlide?.({ bullets: updated });
+                        }}
+                        className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
+                      />
                     </li>
                   ))}
                 </ul>
@@ -1400,7 +1724,14 @@ export default function SlideCanvas({
             >
               “
             </div>
-            <blockquote
+            <InlineEditText
+              as="blockquote"
+              value={slide.quoteText || slide.title}
+              editable={canEdit}
+              multiline
+              placeholder="Click to add quote"
+              ariaLabel="Quote text"
+              onChange={(next) => onUpdateSlide?.({ quoteText: next })}
               className={`font-bold leading-snug ${
                 compact ? 'text-[8px] line-clamp-3' : 'leading-[1.35]'
               }`}
@@ -1410,20 +1741,22 @@ export default function SlideCanvas({
                 fontSize: fs(26),
                 textWrap: 'balance',
               }}
-            >
-              {slide.quoteText || slide.title}
-            </blockquote>
+            />
             <div
               className={compact ? 'my-1.5 h-[1.5px] w-5' : 'my-6 h-[3px] w-12 rounded-full'}
               style={{ backgroundColor: palette.primary }}
             />
-            {slide.quoteAttribution && (
-              <div
+            {(slide.quoteAttribution || canEdit) && (
+              <InlineEditText
+                as="div"
+                value={slide.quoteAttribution || ''}
+                editable={canEdit}
+                placeholder="Click to add attribution"
+                ariaLabel="Quote attribution"
+                onChange={(next) => onUpdateSlide?.({ quoteAttribution: next })}
                 className={compact ? 'text-[5.5px]' : 'font-medium'}
                 style={{ color: theme.textMuted, fontSize: fs(13.5) }}
-              >
-                {slide.quoteAttribution}
-              </div>
+              />
             )}
           </div>
         )}
@@ -1444,6 +1777,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
 
             <div
@@ -1467,14 +1802,23 @@ export default function SlideCanvas({
                     borderTopColor: color,
                   }}
                 >
-                  <div
+                  <InlineEditText
+                    as="div"
+                    value={side?.title || `Column ${sIdx === 0 ? 'A' : 'B'}`}
+                    editable={canEdit}
+                    multiline
+                    ariaLabel={`Comparison column ${sIdx === 0 ? 'left' : 'right'} title`}
+                    onChange={(next) => {
+                      const key = sIdx === 0 ? 'comparisonLeft' : 'comparisonRight';
+                      onUpdateSlide?.({
+                        [key]: { title: next, items: side?.items || [] },
+                      } as Partial<Slide>);
+                    }}
                     className={`font-bold ${
                       compact ? 'text-[6.5px] mb-1 truncate' : 'mb-4 leading-snug'
                     }`}
                     style={{ color, fontFamily: theme.displayFont, fontSize: fs(19) }}
-                  >
-                    {side?.title || `Column ${sIdx === 0 ? 'A' : 'B'}`}
-                  </div>
+                  />
                   <ul className={compact ? 'space-y-0.5' : 'space-y-2.5'}>
                     {(side?.items || []).slice(0, compact ? 3 : 5).map((item, iIdx) => (
                       <li
@@ -1490,7 +1834,22 @@ export default function SlideCanvas({
                           }`}
                           style={{ backgroundColor: color }}
                         />
-                        <span className={compact ? 'truncate' : 'leading-snug'}>{item}</span>
+                        <InlineEditText
+                          as="span"
+                          value={item}
+                          editable={canEdit}
+                          multiline
+                          ariaLabel={`Comparison item ${iIdx + 1}`}
+                          onChange={(next) => {
+                            const key = sIdx === 0 ? 'comparisonLeft' : 'comparisonRight';
+                            const nextItems = [...(side?.items || [])];
+                            nextItems[iIdx] = next;
+                            onUpdateSlide?.({
+                              [key]: { title: side?.title || '', items: nextItems },
+                            } as Partial<Slide>);
+                          }}
+                          className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
+                        />
                       </li>
                     ))}
                   </ul>
@@ -1516,6 +1875,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
             <div className={`flex-1 flex flex-col justify-center ${compact ? 'mt-1' : 'mt-4'}`}>
               <div
@@ -1585,20 +1946,24 @@ export default function SlideCanvas({
                     </>
                   )}
                 </div>
-                <h3
+                <InlineEditText
+                  as="h3"
+                  value={slide.title}
+                  editable={canEdit}
+                  placeholder="Question title"
+                  ariaLabel="MCQ title"
+                  onChange={(next) => onUpdateSlide?.({ title: next })}
                   className={`font-bold ${
                     compact
                       ? 'text-[8.5px] truncate'
-                      : 'leading-tight line-clamp-2 break-words'
+                      : 'leading-tight break-words'
                   }`}
                   style={{
                     color: theme.text,
                     fontFamily: theme.displayFont,
                     fontSize: fs(21),
                   }}
-                >
-                  {slide.title}
-                </h3>
+                />
               </div>
               {logoDataUrl && !compact && (
                 <img
@@ -1623,12 +1988,17 @@ export default function SlideCanvas({
                       borderColor: theme.surfaceBorder,
                     }}
                   >
-                    <p
-                      className={compact ? 'text-[6.5px] line-clamp-2' : 'leading-snug font-medium'}
+                    <InlineEditText
+                      as="p"
+                      value={resolved.questionText}
+                      editable={canEdit}
+                      multiline
+                      placeholder="Click to edit question stem"
+                      ariaLabel="Question stem"
+                      onChange={(next) => onUpdateSlide?.({ questionText: next })}
+                      className={compact ? 'text-[6.5px] line-clamp-2' : 'leading-snug font-medium whitespace-pre-line'}
                       style={{ color: theme.text, fontSize: fs(16.5) }}
-                    >
-                      {resolved.questionText}
-                    </p>
+                    />
                   </div>
 
                   {resolved.options.length > 0 ? (
@@ -1656,16 +2026,20 @@ export default function SlideCanvas({
                             >
                               {opt.label}.
                             </span>
-                            <span
-                              className={`${
+                            <InlineEditText
+                              as="span"
+                              value={opt.text}
+                              editable={canEdit}
+                              placeholder={`Option ${opt.label}`}
+                              ariaLabel={`Option ${opt.label}`}
+                              onChange={(next) => patchOptionList('options', opt.label, next)}
+                              className={`flex-1 min-w-0 ${
                                 compact
                                   ? 'text-[6px] truncate'
-                                  : 'leading-snug break-words line-clamp-3'
+                                  : 'leading-snug break-words'
                               } ${isCorrect ? 'font-semibold' : ''}`}
                               style={{ color: theme.text, fontSize: fs(14.5) }}
-                            >
-                              {opt.text}
-                            </span>
+                            />
                           </div>
                         );
                       })}
@@ -1703,14 +2077,18 @@ export default function SlideCanvas({
                       >
                         Answer: {slide.correctAnswer || '—'}
                       </span>
-                      <span
+                      <InlineEditText
+                        as="span"
+                        value={slide.explanation || ''}
+                        editable={canEdit}
+                        placeholder="Add explanation"
+                        ariaLabel="MCQ explanation"
+                        onChange={(next) => onUpdateSlide?.({ explanation: next })}
                         style={{
                           color: theme.calloutIsDark ? theme.calloutText : theme.textMuted,
                           opacity: theme.calloutIsDark ? 0.92 : 1,
                         }}
-                      >
-                        {slide.explanation}
-                      </span>
+                      />
                     </div>
                   )}
                 </>
@@ -1720,10 +2098,20 @@ export default function SlideCanvas({
         )}
 
         {/* Bilingual Split-Screen MCQ Layout (Hindi Left | English Right + Explanation Space) */}
-        {slide.layout === 'mcq-bilingual' && (
+        {slide.layout === 'mcq-bilingual' && (() => {
+          const resolvedEn = getResolvedMcq(slide);
+          const resolvedHi = getResolvedMcqHi(slide);
+          const hiStem = resolvedHi.questionTextHi || resolvedEn.questionText || '';
+          const enStem = resolvedEn.questionText || resolvedHi.questionTextHi || '';
+          const maxStemLen = Math.max(hiStem.length, enStem.length);
+          const maxStemLines = Math.max(hiStem.split('\n').length, enStem.split('\n').length);
+          const score = maxStemLen + (maxStemLines - 1) * 35;
+          const stemBase = score < 140 ? 12.8 : score < 240 ? 11.4 : score < 360 ? 10.2 : 9.2;
+          const optBase = score < 200 ? 12 : score < 340 ? 11 : 10;
+          return (
           <div className="flex flex-col h-full min-h-0 justify-between">
             <div className="flex items-start justify-between gap-3 shrink-0">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div
                   className={`font-semibold tabular-nums ${
                     compact ? 'text-[5.5px] mb-0.5' : 'mb-0.5'
@@ -1746,8 +2134,14 @@ export default function SlideCanvas({
                     </>
                   )}
                 </div>
-                {slide.title && (
-                  <h3
+                {(slide.title || canEdit) && (
+                  <InlineEditText
+                    as="h3"
+                    value={slide.title}
+                    editable={canEdit}
+                    placeholder="Question title"
+                    ariaLabel="Bilingual question title"
+                    onChange={(next) => onUpdateSlide?.({ title: next })}
                     className={`font-bold ${
                       compact
                         ? 'text-[7.5px] truncate'
@@ -1756,11 +2150,9 @@ export default function SlideCanvas({
                     style={{
                       color: theme.text,
                       fontFamily: theme.displayFont,
-                      fontSize: fs(16.5),
+                      fontSize: fs(16),
                     }}
-                  >
-                    {slide.title}
-                  </h3>
+                  />
                 )}
               </div>
               {logoDataUrl && !compact && (
@@ -1776,12 +2168,12 @@ export default function SlideCanvas({
             {/* 50/50 Split: Hindi Left | English Right */}
             <div
               className={`grid grid-cols-2 flex-1 min-h-0 ${
-                compact ? 'gap-1.5 my-1' : 'gap-0 my-2.5'
+                compact ? 'gap-1.5 my-1' : 'gap-0 my-2'
               }`}
             >
               {/* Left Column — Hindi */}
               <div
-                className={`flex flex-col min-w-0 min-h-0 ${
+                className={`flex flex-col min-w-0 min-h-0 overflow-hidden ${
                   compact ? 'pr-1 border-r' : 'pr-4 border-r'
                 }`}
                 style={{ borderColor: theme.surfaceBorder }}
@@ -1794,21 +2186,26 @@ export default function SlideCanvas({
                 >
                   हिन्दी
                 </div>
-                <p
+                <InlineEditText
+                  as="p"
+                  value={hiStem}
+                  editable={canEdit}
+                  multiline
+                  placeholder="प्रश्न हिन्दी में…"
+                  ariaLabel="Hindi question stem"
+                  onChange={(next) => onUpdateSlide?.({ questionTextHi: next })}
                   className={`shrink-0 whitespace-pre-line ${
                     compact
                       ? 'text-[5.5px] leading-tight line-clamp-2 mb-0.5'
-                      : 'leading-snug line-clamp-6 mb-2 font-medium'
+                      : 'leading-snug mb-2 font-medium break-words'
                   }`}
-                  style={{ color: theme.text, fontSize: fs(12.5) }}
-                >
-                  {slide.questionTextHi || slide.questionText || slide.subtitle || slide.bullets?.join('\n') || ''}
-                </p>
+                  style={{ color: theme.text, fontSize: fs(stemBase) }}
+                />
                 <div className={`flex flex-col ${compact ? 'gap-0.5' : 'gap-1.5'} mt-auto`}>
                   {(['A', 'B', 'C', 'D'] as const).map((lbl) => {
                     const hiOpt =
-                      slide.optionsHi?.find((o) => o.label === lbl) ||
-                      slide.options?.find((o) => o.label === lbl);
+                      resolvedHi.optionsHi.find((o) => o.label === lbl) ||
+                      resolvedEn.options.find((o) => o.label === lbl);
                     const isCorrect = showAnswer && slide.correctAnswer === lbl;
                     return (
                       <div
@@ -1828,21 +2225,25 @@ export default function SlideCanvas({
                           }`}
                           style={{
                             color: isCorrect ? theme.slideAccent : theme.secondaryAccent,
-                            fontSize: fs(12),
+                            fontSize: fs(optBase),
                           }}
                         >
                           {lbl}.
                         </span>
-                        <span
-                          className={`${
+                        <InlineEditText
+                          as="span"
+                          value={hiOpt?.text || ''}
+                          editable={canEdit}
+                          placeholder={`विकल्प ${lbl}`}
+                          ariaLabel={`Hindi option ${lbl}`}
+                          onChange={(next) => patchOptionList('optionsHi', lbl, next)}
+                          className={`flex-1 min-w-0 ${
                             compact
                               ? 'text-[4.5px] truncate'
-                              : 'leading-tight line-clamp-2 break-words'
+                              : 'leading-tight break-words'
                           } ${isCorrect ? 'font-semibold' : ''}`}
-                          style={{ color: theme.text, fontSize: fs(12) }}
-                        >
-                          {hiOpt?.text || ''}
-                        </span>
+                          style={{ color: theme.text, fontSize: fs(optBase) }}
+                        />
                       </div>
                     );
                   })}
@@ -1851,7 +2252,7 @@ export default function SlideCanvas({
 
               {/* Right Column — English */}
               <div
-                className={`flex flex-col min-w-0 min-h-0 ${compact ? 'pl-1' : 'pl-4'}`}
+                className={`flex flex-col min-w-0 min-h-0 overflow-hidden ${compact ? 'pl-1' : 'pl-4'}`}
               >
                 <div
                   className={`font-semibold shrink-0 ${
@@ -1861,21 +2262,26 @@ export default function SlideCanvas({
                 >
                   English
                 </div>
-                <p
+                <InlineEditText
+                  as="p"
+                  value={enStem}
+                  editable={canEdit}
+                  multiline
+                  placeholder="Question in English…"
+                  ariaLabel="English question stem"
+                  onChange={(next) => onUpdateSlide?.({ questionText: next })}
                   className={`shrink-0 whitespace-pre-line ${
                     compact
                       ? 'text-[5.5px] leading-tight line-clamp-2 mb-0.5'
-                      : 'leading-snug line-clamp-6 mb-2 font-medium'
+                      : 'leading-snug mb-2 font-medium break-words'
                   }`}
-                  style={{ color: theme.text, fontSize: fs(12.5) }}
-                >
-                  {slide.questionText || slide.subtitle || slide.questionTextHi || slide.bullets?.join('\n') || ''}
-                </p>
+                  style={{ color: theme.text, fontSize: fs(stemBase) }}
+                />
                 <div className={`flex flex-col ${compact ? 'gap-0.5' : 'gap-1.5'} mt-auto`}>
                   {(['A', 'B', 'C', 'D'] as const).map((lbl) => {
                     const enOpt =
-                      slide.options?.find((o) => o.label === lbl) ||
-                      slide.optionsHi?.find((o) => o.label === lbl);
+                      resolvedEn.options.find((o) => o.label === lbl) ||
+                      resolvedHi.optionsHi.find((o) => o.label === lbl);
                     const isCorrect = showAnswer && slide.correctAnswer === lbl;
                     return (
                       <div
@@ -1895,21 +2301,25 @@ export default function SlideCanvas({
                           }`}
                           style={{
                             color: isCorrect ? theme.slideAccent : theme.secondaryAccent,
-                            fontSize: fs(12),
+                            fontSize: fs(optBase),
                           }}
                         >
                           {lbl}.
                         </span>
-                        <span
-                          className={`${
+                        <InlineEditText
+                          as="span"
+                          value={enOpt?.text || ''}
+                          editable={canEdit}
+                          placeholder={`Option ${lbl}`}
+                          ariaLabel={`English option ${lbl}`}
+                          onChange={(next) => patchOptionList('options', lbl, next)}
+                          className={`flex-1 min-w-0 ${
                             compact
                               ? 'text-[4.5px] truncate'
-                              : 'leading-tight line-clamp-2 break-words'
+                              : 'leading-tight break-words'
                           } ${isCorrect ? 'font-semibold' : ''}`}
-                          style={{ color: theme.text, fontSize: fs(12) }}
-                        >
-                          {enOpt?.text || ''}
-                        </span>
+                          style={{ color: theme.text, fontSize: fs(optBase) }}
+                        />
                       </div>
                     );
                   })}
@@ -1920,7 +2330,7 @@ export default function SlideCanvas({
             {/* Bottom Explanation / Live Board Work Area */}
             <div
               className={`rounded-xl border border-dashed shrink-0 flex flex-col justify-between ${
-                compact ? 'px-1.5 py-1 h-[14px]' : 'px-4 py-2 min-h-[78px] md:min-h-[96px]'
+                compact ? 'px-1.5 py-1 h-[14px]' : 'px-4 py-2 min-h-[68px] md:min-h-[82px]'
               }`}
               style={{
                 backgroundColor:
@@ -1946,7 +2356,7 @@ export default function SlideCanvas({
                 <>
                   <div className="flex items-start justify-between gap-3">
                     <div
-                      className="leading-snug line-clamp-2"
+                      className="leading-snug"
                       style={{
                         color:
                           showAnswer && (slide.correctAnswer || slide.explanation || slide.explanationHi)
@@ -1983,7 +2393,7 @@ export default function SlideCanvas({
                       )}
                     </div>
                   </div>
-                  <div className="space-y-2.5 pt-2">
+                  <div className="space-y-2 pt-1.5">
                     <div
                       className="border-b border-dotted opacity-45"
                       style={{ borderColor: theme.calloutIsDark && showAnswer ? theme.calloutText : theme.textMuted }}
@@ -1997,21 +2407,39 @@ export default function SlideCanvas({
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* Bilingual One-After-One MCQ Layout: Hindi Q → English Q below → Single-row (A)-(D) options → Large Solving Space */}
         {slide.layout === 'mcq-bilingual-stacked' && (() => {
           const resolvedEn = getResolvedMcq(slide);
-          const hiStem = (slide.questionTextHi || '').trim();
+          const resolvedHi = getResolvedMcqHi(slide);
+          const hiStem = resolvedHi.questionTextHi;
           const enStem = resolvedEn.questionText;
           const showBothStems =
-            Boolean(hiStem) && Boolean(enStem) && hiStem.toLowerCase() !== enStem.toLowerCase();
+            Boolean(hiStem) &&
+            Boolean(enStem) &&
+            normalizeCompareText(hiStem) !== normalizeCompareText(enStem);
           const labels = ['A', 'B', 'C', 'D'] as const;
           const hasAnyOptions =
-            resolvedEn.options.length > 0 ||
-            (slide.optionsHi || []).some((o) => (o?.text || '').trim().length > 0);
+            resolvedEn.options.length > 0 || resolvedHi.optionsHi.length > 0;
+
+          // Length-aware auto-fit so long multi-statement & Assertion-Reason questions never clip
+          const combinedChars = hiStem.length + (showBothStems ? enStem.length : 0);
+          const extraLines =
+            Math.max(0, hiStem.split('\n').length - 1) +
+            (showBothStems ? Math.max(0, enStem.split('\n').length - 1) : 0);
+          const loadScore = combinedChars + extraLines * 28;
+          const hiBase =
+            loadScore < 130 ? 16 : loadScore < 260 ? 13.8 : loadScore < 420 ? 12 : 10.6;
+          const enBase =
+            loadScore < 130 ? 14 : loadScore < 260 ? 12.2 : loadScore < 420 ? 10.8 : 9.8;
+          const optBase =
+            loadScore < 130 ? 13.5 : loadScore < 260 ? 12.5 : loadScore < 420 ? 11.5 : 10.5;
+          const compactGap = loadScore >= 260;
+
           return (
-            <div className="flex flex-col h-full min-h-0 gap-2 md:gap-2.5">
+            <div className={`flex flex-col h-full min-h-0 ${compactGap ? 'gap-1.5' : 'gap-2 md:gap-2.5'}`}>
               {/* Header: Kicker + Question (Hindi FIRST, English BELOW) */}
               <div className="flex items-start justify-between gap-3 shrink-0">
                 <div className="min-w-0 flex-1 space-y-1">
@@ -2019,7 +2447,7 @@ export default function SlideCanvas({
                     className={`font-bold tabular-nums ${
                       compact ? 'text-[5px]' : 'tracking-wide'
                     }`}
-                    style={{ color: theme.slideAccent, fontSize: fs(12) }}
+                    style={{ color: theme.slideAccent, fontSize: fs(compactGap ? 11 : 12) }}
                   >
                     Q{slide.questionNumber ?? slideNumber}.
                     {slide.examTag && <span className="ml-1.5">[{slide.examTag}]</span>}
@@ -2030,25 +2458,39 @@ export default function SlideCanvas({
                       </>
                     )}
                   </div>
-                  {/* First line: Hindi question */}
-                  <h3
-                    className={`font-bold whitespace-pre-line ${
-                      compact ? 'text-[5.8px] leading-tight line-clamp-2' : 'leading-[1.3] line-clamp-4'
+                  {/* First block: Hindi question (or English fallback if Hindi missing) */}
+                  <InlineEditText
+                    as="h3"
+                    value={hiStem || enStem || slide.title}
+                    editable={canEdit}
+                    multiline
+                    placeholder="Click to add question (Hindi)"
+                    ariaLabel="Question stem in Hindi"
+                    onChange={(next) =>
+                      hiStem
+                        ? onUpdateSlide?.({ questionTextHi: next })
+                        : onUpdateSlide?.({ questionText: next })
+                    }
+                    className={`font-bold whitespace-pre-line break-words ${
+                      compact ? 'text-[5.8px] leading-tight line-clamp-2' : 'leading-[1.28]'
                     }`}
-                    style={{ color: theme.text, fontFamily: theme.displayFont, fontSize: fs(17) }}
-                  >
-                    {hiStem || enStem || slide.title}
-                  </h3>
-                  {/* Second line: English question directly below Hindi */}
+                    style={{ color: theme.text, fontFamily: theme.displayFont, fontSize: fs(hiBase) }}
+                  />
+                  {/* Second block: English question directly below Hindi */}
                   {showBothStems && (
-                    <p
-                      className={`font-semibold whitespace-pre-line ${
-                        compact ? 'text-[5px] leading-tight line-clamp-1 opacity-85' : 'leading-[1.28] line-clamp-4 opacity-90'
+                    <InlineEditText
+                      as="p"
+                      value={enStem}
+                      editable={canEdit}
+                      multiline
+                      placeholder="Click to add English translation"
+                      ariaLabel="Question stem in English"
+                      onChange={(next) => onUpdateSlide?.({ questionText: next })}
+                      className={`font-semibold whitespace-pre-line break-words ${
+                        compact ? 'text-[5px] leading-tight line-clamp-1 opacity-85' : 'leading-[1.26] opacity-90'
                       }`}
-                      style={{ color: theme.text, fontFamily: theme.bodyFont, fontSize: fs(15) }}
-                    >
-                      {enStem}
-                    </p>
+                      style={{ color: theme.text, fontFamily: theme.bodyFont, fontSize: fs(enBase) }}
+                    />
                   )}
                 </div>
                 {logoDataUrl && !compact && (
@@ -2061,20 +2503,83 @@ export default function SlideCanvas({
                 )}
               </div>
 
-              {/* Options: (A), (B), (C), (D) one after another, each option single-row inline HI / EN */}
+              {/* Options: (A), (B), (C), (D) one after another, each option inline HI / EN */}
               {hasAnyOptions ? (
-                <div className={`flex flex-col shrink-0 ${compact ? 'gap-0.5' : 'gap-1.5'}`}>
+                <div className={`flex flex-col shrink-0 ${compact ? 'gap-0.5' : compactGap ? 'gap-1' : 'gap-1.5'}`}>
                   {labels.map((lbl) => {
-                    const hiText = slide.optionsHi?.find((o) => o.label === lbl)?.text;
-                    const enText = resolvedEn.options.find((o) => o.label === lbl)?.text;
-                    const optText = joinInlineBilingualOption(hiText, enText);
-                    if (!optText) return null;
+                    const hiRaw = resolvedHi.optionsHi.find((o) => o.label === lbl)?.text || '';
+                    const enRaw = resolvedEn.options.find((o) => o.label === lbl)?.text || '';
+                    const optText = joinInlineBilingualOption(hiRaw, enRaw);
+                    if (!optText && !canEdit) return null;
                     const isCorrect = showAnswer && slide.correctAnswer === lbl;
+                    const isEditingThis = canEdit && editingStackedOpt === lbl;
+
+                    if (isEditingThis) {
+                      return (
+                        <div
+                          key={`stk-edit-${lbl}`}
+                          className="relative flex items-center gap-2 rounded-md px-2.5 py-1 border-[1.5px] border-[#1E40AF] bg-white/90 shadow-sm"
+                          style={{ zIndex: 30 }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="font-bold shrink-0 text-[#1E40AF]" style={{ fontSize: fs(optBase) }}>
+                            ({lbl})
+                          </span>
+                          <input
+                            type="text"
+                            autoFocus
+                            value={hiRaw}
+                            placeholder={`हिन्दी विकल्प ${lbl}`}
+                            onChange={(e) => patchOptionList('optionsHi', lbl, e.target.value)}
+                            onKeyDown={(e) => {
+                              e.stopPropagation();
+                              if (e.key === 'Escape' || e.key === 'Enter') setEditingStackedOpt(null);
+                            }}
+                            className="flex-1 min-w-0 bg-transparent border-b border-[#CBD5E1] focus:border-[#1E40AF] outline-none text-[#111827] py-0.5"
+                            style={{ fontSize: fs(optBase * 0.92) }}
+                          />
+                          <span className="text-[#94A3B8] font-bold text-xs">/</span>
+                          <input
+                            type="text"
+                            value={enRaw}
+                            placeholder={`English option ${lbl}`}
+                            onChange={(e) => patchOptionList('options', lbl, e.target.value)}
+                            onKeyDown={(e) => {
+                              e.stopPropagation();
+                              if (e.key === 'Escape' || e.key === 'Enter') setEditingStackedOpt(null);
+                            }}
+                            className="flex-1 min-w-0 bg-transparent border-b border-[#CBD5E1] focus:border-[#1E40AF] outline-none text-[#111827] py-0.5"
+                            style={{ fontSize: fs(optBase * 0.92) }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setEditingStackedOpt(null)}
+                            className="px-2 py-0.5 text-[10px] font-semibold rounded bg-[#1E40AF] text-white shrink-0"
+                          >
+                            Done
+                          </button>
+                        </div>
+                      );
+                    }
+
                     return (
                       <div
                         key={`stk-${lbl}`}
+                        onClick={
+                          canEdit
+                            ? (e) => {
+                                e.stopPropagation();
+                                setEditingStackedOpt(lbl);
+                              }
+                            : undefined
+                        }
+                        title={canEdit ? 'Click to edit Hindi / English option' : undefined}
                         className={`flex items-baseline min-w-0 rounded-md transition-colors ${
-                          compact ? 'px-1 py-0.5 gap-1' : 'px-2.5 py-1 gap-2'
+                          compact ? 'px-1 py-0.5 gap-1' : compactGap ? 'px-2 py-0.5 gap-2' : 'px-2.5 py-1 gap-2'
+                        } ${
+                          canEdit
+                            ? 'cursor-text hover:outline hover:outline-[1.5px] hover:outline-dashed hover:outline-[#1E40AF]/60'
+                            : ''
                         }`}
                         style={{
                           backgroundColor: isCorrect ? theme.calloutBg : 'transparent',
@@ -2087,7 +2592,7 @@ export default function SlideCanvas({
                           className={`font-bold shrink-0 ${compact ? 'text-[4.8px]' : ''}`}
                           style={{
                             color: isCorrect ? theme.slideAccent : theme.text,
-                            fontSize: fs(14),
+                            fontSize: fs(optBase),
                           }}
                         >
                           ({lbl})
@@ -2096,14 +2601,14 @@ export default function SlideCanvas({
                           className={`min-w-0 ${
                             compact
                               ? 'text-[4.8px] truncate'
-                              : 'leading-snug line-clamp-1 break-words'
+                              : 'leading-snug break-words'
                           } ${isCorrect ? 'font-semibold' : 'font-normal'}`}
                           style={{
                             color: isCorrect && theme.calloutIsDark ? theme.calloutText : theme.text,
-                            fontSize: fs(14),
+                            fontSize: fs(optBase),
                           }}
                         >
-                          {optText}
+                          {optText || `Click to add option ${lbl}`}
                         </span>
                       </div>
                     );
@@ -2120,8 +2625,8 @@ export default function SlideCanvas({
 
               {/* Large open solving box matching classroom board screenshot */}
               <div
-                className={`flex-1 min-h-[72px] rounded-md border flex flex-col justify-start overflow-hidden ${
-                  compact ? 'px-1.5 py-1' : 'px-4 py-2.5'
+                className={`flex-1 min-h-[44px] rounded-md border flex flex-col justify-start overflow-hidden ${
+                  compact ? 'px-1.5 py-1' : 'px-4 py-2'
                 }`}
                 style={{
                   borderColor:
@@ -2138,8 +2643,8 @@ export default function SlideCanvas({
                 ) : showAnswer &&
                   (slide.correctAnswer || slide.explanation || slide.explanationHi) ? (
                   <div
-                    className="pb-2 mb-2 border-b border-dashed leading-snug line-clamp-2"
-                    style={{ borderColor: theme.surfaceBorder, color: theme.text, fontSize: fs(13) }}
+                    className="pb-1.5 mb-1.5 border-b border-dashed leading-snug break-words"
+                    style={{ borderColor: theme.surfaceBorder, color: theme.text, fontSize: fs(compactGap ? 11.5 : 12.8) }}
                   >
                     <span className="font-bold mr-2" style={{ color: theme.slideAccent }}>
                       Answer: {slide.correctAnswer ? `(${slide.correctAnswer})` : '—'}
@@ -2177,6 +2682,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
 
             <div
@@ -2232,7 +2739,19 @@ export default function SlideCanvas({
                       }`}
                       style={{ backgroundColor: theme.slideAccent }}
                     />
-                    <span className={compact ? 'truncate' : ''}>{b}</span>
+                    <InlineEditText
+                      as="span"
+                      value={b}
+                      editable={canEdit}
+                      multiline
+                      ariaLabel={`Bullet ${i + 1}`}
+                      onChange={(next) => {
+                        const updated = [...(slide.bullets || [])];
+                        updated[i] = next;
+                        onUpdateSlide?.({ bullets: updated });
+                      }}
+                      className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
+                    />
                   </li>
                 ))}
               </ul>
@@ -2256,6 +2775,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
 
             <div className={compact ? 'space-y-1 my-1' : 'space-y-2.5 my-3'}>
@@ -2270,19 +2791,44 @@ export default function SlideCanvas({
                     borderColor: theme.surfaceBorder,
                   }}
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div
-                      className={`font-semibold tabular-nums ${
+                      className={`font-semibold tabular-nums flex items-baseline gap-1 ${
                         compact ? 'text-[5.5px]' : ''
                       }`}
                       style={{ color: theme.slideAccent, fontSize: fs(12) }}
                     >
-                      Step {idx + 1} · {st.stepTitle}
+                      <span className="shrink-0">Step {idx + 1} ·</span>
+                      <InlineEditText
+                        as="span"
+                        value={st.stepTitle}
+                        editable={canEdit}
+                        ariaLabel={`Step ${idx + 1} title`}
+                        onChange={(next) => {
+                          const nextSteps = (slide.steps || []).map((item, i) =>
+                            i === idx ? { ...item, stepTitle: next } : item,
+                          );
+                          onUpdateSlide?.({ steps: nextSteps });
+                        }}
+                        className="flex-1 min-w-0"
+                      />
                     </div>
                     {!compact && (
-                      <div className="mt-0.5" style={{ color: theme.text, fontSize: fs(13.5) }}>
-                        {st.content}
-                      </div>
+                      <InlineEditText
+                        as="div"
+                        value={st.content}
+                        editable={canEdit}
+                        multiline
+                        ariaLabel={`Step ${idx + 1} content`}
+                        onChange={(next) => {
+                          const nextSteps = (slide.steps || []).map((item, i) =>
+                            i === idx ? { ...item, content: next } : item,
+                          );
+                          onUpdateSlide?.({ steps: nextSteps });
+                        }}
+                        className="mt-0.5 leading-snug"
+                        style={{ color: theme.text, fontSize: fs(13.5) }}
+                      />
                     )}
                   </div>
                   {st.formula && !compact && (
@@ -2329,6 +2875,8 @@ export default function SlideCanvas({
               showAccentRule={slide.showAccentRule}
               compact={compact}
               fontScale={fontScale}
+              editable={canEdit}
+              onUpdateSlide={onUpdateSlide}
             />
 
             <ul
@@ -2350,7 +2898,18 @@ export default function SlideCanvas({
                     }`}
                     style={{ backgroundColor: theme.slideAccent }}
                   />
-                  <span className={compact ? 'truncate' : 'leading-snug'}>{b}</span>
+                  <InlineEditText
+                    as="span"
+                    value={b}
+                    editable={canEdit}
+                    ariaLabel={`Bullet ${i + 1}`}
+                    onChange={(next) => {
+                      const updated = [...(slide.bullets || [])];
+                      updated[i] = next;
+                      onUpdateSlide?.({ bullets: updated });
+                    }}
+                    className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
+                  />
                 </li>
               ))}
             </ul>
@@ -2365,7 +2924,14 @@ export default function SlideCanvas({
                   fontSize: fs(13),
                 }}
               >
-                {slide.callout}
+                <InlineEditText
+                  as="div"
+                  value={slide.callout}
+                  editable={canEdit}
+                  multiline
+                  ariaLabel="Callout note"
+                  onChange={(next) => onUpdateSlide?.({ callout: next })}
+                />
               </div>
             )}
           </div>
@@ -2392,7 +2958,7 @@ export default function SlideCanvas({
             {footerText || instituteName}
             {!compact && classLabel && (
               <>
-                <span className="mx-2 opacity-60">·</span>
+                {(footerText || instituteName) && <span className="mx-2 opacity-60">·</span>}
                 {classLabel}
               </>
             )}

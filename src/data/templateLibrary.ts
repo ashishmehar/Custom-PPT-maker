@@ -19,12 +19,12 @@ export function buildTribalHeritageTemplateDeck(currentBrandKit?: BrandKit): Gen
 
   const brandKit: BrandKit = {
     id: 'tribal-heritage-template-kit',
-    instituteName: currentBrandKit?.instituteName || '[Institute Name]',
-    tagline: currentBrandKit?.tagline || '[Presentation Tagline]',
-    classLabel: currentBrandKit?.classLabel || '[Course / Section]',
-    subject: currentBrandKit?.subject || '[Subject Label]',
-    instructorName: currentBrandKit?.instructorName || '[Presenter Name]',
-    footerText: currentBrandKit?.footerText || '[Deck Label]',
+    instituteName: currentBrandKit?.instituteName || 'Kalpvriksha Tutorials',
+    tagline: currentBrandKit?.tagline ?? '',
+    classLabel: currentBrandKit?.classLabel ?? '',
+    subject: currentBrandKit?.subject ?? '',
+    instructorName: currentBrandKit?.instructorName ?? '',
+    footerText: currentBrandKit?.footerText ?? '',
     logoDataUrl: currentBrandKit?.logoDataUrl,
     palette,
   };

@@ -354,12 +354,114 @@ const SINGLE_SLIDE_SCHEMA = {
   required: ['layout', 'title'],
 };
 
+const TRANSLATE_BATCH_SCHEMA = {
+  type: 'object',
+  properties: {
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          index: { type: 'number' },
+          questionTextHi: { type: 'string' },
+          optionsHi: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                label: { type: 'string' },
+                text: { type: 'string' },
+              },
+              required: ['label', 'text'],
+            },
+          },
+          explanationHi: { type: 'string' },
+          questionText: { type: 'string' },
+          options: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                label: { type: 'string' },
+                text: { type: 'string' },
+              },
+              required: ['label', 'text'],
+            },
+          },
+          explanation: { type: 'string' },
+        },
+        required: ['index', 'questionTextHi', 'optionsHi', 'questionText', 'options'],
+      },
+    },
+  },
+  required: ['items'],
+};
+
+function hasDevanagari(text?: string): boolean {
+  return /[\u0900-\u097F]/.test(text || '');
+}
+
+function hasLatinLetters(text?: string): boolean {
+  return /[A-Za-z]{2,}/.test(text || '');
+}
+
+function normalizeCompareText(raw?: string): string {
+  return (raw || '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[\s\u00A0]+/g, ' ')
+    .replace(/[।.?,:;!]+$/g, '')
+    .trim();
+}
+
+function dedupeSlashSegments(raw: string): string {
+  const s = raw.trim();
+  if (!s || !s.includes('/')) return s;
+  const parts = s
+    .split(/\s*\/\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) return s;
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const p of parts) {
+    const k = normalizeCompareText(p);
+    if (!seen.has(k)) {
+      seen.add(k);
+      unique.push(p);
+    }
+  }
+  return unique.join(' / ');
+}
+
+function stripLeakedInlineOptions(rawText: string): string {
+  const text = rawText.trim();
+  if (!text) return '';
+  const patterns = [
+    /(?:\r?\n|\s)\(A\)[\s.:\-][\s\S]*?(?:\r?\n|\s)\(B\)[\s.:\-][\s\S]*$/i,
+    /\r?\nA\.\s+[\s\S]*?\r?\nB\.\s+[\s\S]*$/,
+    /(?:\r?\n|\s)\(a\)[\s.:\-][\s\S]*?\(b\)[\s.:\-][\s\S]*?\(c\)[\s.:\-][\s\S]*$/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m && typeof m.index === 'number' && m.index > 8) {
+      const cleaned = text.slice(0, m.index).trim();
+      if (cleaned.length > 0) return cleaned;
+    }
+  }
+  return text;
+}
+
 function sanitizeString(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
   return value.trim().slice(0, maxLen);
 }
 
-function normalizeSlide(raw: Record<string, unknown>, idx: number) {
+function normalizeSlide(
+  raw: Record<string, unknown>,
+  idx: number,
+  opts?: { preserveMissingTranslation?: boolean },
+) {
   const validLayouts = new Set([
     'title',
     'section',
@@ -413,14 +515,14 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number) {
             const cleaned = opt.replace(/^\s*\(?[A-Da-d1-4]\)?[\s.:\-]+/, '').trim();
             return {
               label: labelsArr[oIdx] ?? 'A',
-              text: sanitizeString(cleaned || opt, 280),
+              text: dedupeSlashSegments(sanitizeString(cleaned || opt, 280)),
             };
           }
           const obj = (opt ?? {}) as Record<string, unknown>;
           const rawText = obj.text ?? obj.value ?? obj.option ?? obj.choice ?? obj.content ?? '';
           return {
             label: normalizeOptionLabel(obj.label ?? obj.key ?? obj.id, oIdx),
-            text: sanitizeString(rawText, 280),
+            text: dedupeSlashSegments(sanitizeString(rawText, 280)),
           };
         })
         .filter((o) => o.text.length > 0);
@@ -482,7 +584,7 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number) {
   const rawOptionsEn = raw.options ?? raw.choices ?? raw.optionList ?? raw.optionsEn;
   const rawOptionsHi = raw.optionsHi ?? raw.options_hi ?? raw.optionsHindi ?? raw.hindiOptions;
 
-  let questionTextVal = sanitizeString(rawQuestionEn, 1200);
+  let questionTextVal = sanitizeString(rawQuestionEn, 1800);
   let options = normalizeOptions(rawOptionsEn);
   if ((!options || options.length === 0) && questionTextVal) {
     const rescued = rescueEmbeddedOptions(questionTextVal);
@@ -491,7 +593,9 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number) {
       options = rescued.options;
     }
   }
-  let questionTextHiVal = sanitizeString(rawQuestionHi, 1200);
+  questionTextVal = stripLeakedInlineOptions(questionTextVal);
+
+  let questionTextHiVal = sanitizeString(rawQuestionHi, 1800);
   let optionsHi = normalizeOptions(rawOptionsHi);
   if ((!optionsHi || optionsHi.length === 0) && questionTextHiVal) {
     const rescuedHi = rescueEmbeddedOptions(questionTextHiVal);
@@ -500,17 +604,29 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number) {
       optionsHi = rescuedHi.options;
     }
   }
+  questionTextHiVal = stripLeakedInlineOptions(questionTextHiVal);
 
-  // Cross-language mirror safeguards so neither half of a bilingual MCQ ever renders blank
-  if (!questionTextVal && questionTextHiVal) questionTextVal = questionTextHiVal;
-  if (!questionTextHiVal && questionTextVal && (layout === 'mcq-bilingual' || layout === 'mcq-bilingual-stacked')) {
-    questionTextHiVal = questionTextVal;
-  }
-  if ((!options || options.length === 0) && optionsHi && optionsHi.length > 0) {
-    options = optionsHi.map((o) => ({ ...o }));
-  }
-  if ((!optionsHi || optionsHi.length === 0) && options && options.length > 0 && (layout === 'mcq-bilingual' || layout === 'mcq-bilingual-stacked')) {
-    optionsHi = options.map((o) => ({ ...o }));
+  // Only mirror missing language immediately when NOT running a bilingual translation pass
+  if (!opts?.preserveMissingTranslation) {
+    if (!questionTextVal && questionTextHiVal) questionTextVal = questionTextHiVal;
+    if (
+      !questionTextHiVal &&
+      questionTextVal &&
+      (layout === 'mcq-bilingual' || layout === 'mcq-bilingual-stacked')
+    ) {
+      questionTextHiVal = questionTextVal;
+    }
+    if ((!options || options.length === 0) && optionsHi && optionsHi.length > 0) {
+      options = optionsHi.map((o) => ({ ...o }));
+    }
+    if (
+      (!optionsHi || optionsHi.length === 0) &&
+      options &&
+      options.length > 0 &&
+      (layout === 'mcq-bilingual' || layout === 'mcq-bilingual-stacked')
+    ) {
+      optionsHi = options.map((o) => ({ ...o }));
+    }
   }
 
   const steps = Array.isArray(raw.steps)
@@ -731,6 +847,197 @@ function isMcqSlideIncomplete(slide: ReturnType<typeof normalizeSlide>): boolean
   return !hasStem || Math.max(enCount, hiCount) < 2;
 }
 
+function slideNeedsBilingualTranslation(slide: ReturnType<typeof normalizeSlide>): boolean {
+  if (!isMcqLayout(slide.layout)) return false;
+  const hiStem = stripLeakedInlineOptions(slide.questionTextHi || '');
+  const enStem = stripLeakedInlineOptions(slide.questionText || '');
+  const hiOpts = (slide.optionsHi || []).filter((o) => (o?.text || '').trim());
+  const enOpts = (slide.options || []).filter((o) => (o?.text || '').trim());
+
+  const stemNeedsEn =
+    !enStem ||
+    (hasDevanagari(hiStem) && normalizeCompareText(enStem) === normalizeCompareText(hiStem)) ||
+    (hasDevanagari(enStem) && !/[A-Za-z]{4,}/.test(enStem));
+
+  const stemNeedsHi =
+    !hiStem ||
+    (hasLatinLetters(enStem) && normalizeCompareText(hiStem) === normalizeCompareText(enStem)) ||
+    (!hasDevanagari(hiStem) && hasLatinLetters(enStem));
+
+  const optsNeedEn = hiOpts.some((ho) => {
+    if (!hasDevanagari(ho.text)) return false;
+    const matchEn = enOpts.find((eo) => eo.label === ho.label);
+    return (
+      !matchEn ||
+      normalizeCompareText(matchEn.text) === normalizeCompareText(ho.text) ||
+      hasDevanagari(matchEn.text)
+    );
+  });
+
+  const optsNeedHi = enOpts.some((eo) => {
+    if (!hasLatinLetters(eo.text)) return false;
+    const matchHi = hiOpts.find((ho) => ho.label === eo.label);
+    return (
+      !matchHi ||
+      normalizeCompareText(matchHi.text) === normalizeCompareText(eo.text) ||
+      !hasDevanagari(matchHi.text)
+    );
+  });
+
+  return stemNeedsEn || stemNeedsHi || optsNeedEn || optsNeedHi;
+}
+
+function finalizeMcqMirror(
+  slide: ReturnType<typeof normalizeSlide>,
+): ReturnType<typeof normalizeSlide> {
+  if (!isMcqLayout(slide.layout)) return slide;
+  let { questionText, questionTextHi, options, optionsHi } = slide;
+  if (!questionText && questionTextHi) questionText = questionTextHi;
+  if (
+    !questionTextHi &&
+    questionText &&
+    (slide.layout === 'mcq-bilingual' || slide.layout === 'mcq-bilingual-stacked')
+  ) {
+    questionTextHi = questionText;
+  }
+  if ((!options || options.length === 0) && optionsHi && optionsHi.length > 0) {
+    options = optionsHi.map((o) => ({ ...o }));
+  }
+  if (
+    (!optionsHi || optionsHi.length === 0) &&
+    options &&
+    options.length > 0 &&
+    (slide.layout === 'mcq-bilingual' || slide.layout === 'mcq-bilingual-stacked')
+  ) {
+    optionsHi = options.map((o) => ({ ...o }));
+  }
+  return { ...slide, questionText, questionTextHi, options, optionsHi };
+}
+
+async function ensureBilingualMcqSlides(
+  ai: GoogleGenAI,
+  slides: Array<ReturnType<typeof normalizeSlide>>,
+  bilingualLayoutName: 'mcq-bilingual' | 'mcq-bilingual-stacked',
+): Promise<{ slides: Array<ReturnType<typeof normalizeSlide>>; translatedCount: number }> {
+  const result = slides.map((s) =>
+    s.layout === 'mcq' ? { ...s, layout: bilingualLayoutName } : { ...s },
+  );
+
+  const pendingIndices: number[] = [];
+  for (let i = 0; i < result.length; i++) {
+    if (slideNeedsBilingualTranslation(result[i])) {
+      pendingIndices.push(i);
+    }
+  }
+
+  let translatedCount = 0;
+  const labelsArr = ['A', 'B', 'C', 'D'] as const;
+  const BATCH_SIZE = 8;
+
+  for (let b = 0; b < pendingIndices.length; b += BATCH_SIZE) {
+    const chunk = pendingIndices.slice(b, b + BATCH_SIZE);
+    const payload = chunk.map((idx) => {
+      const s = result[idx];
+      return {
+        index: idx,
+        questionTextHi: s.questionTextHi || '',
+        optionsHi: s.optionsHi || [],
+        explanationHi: s.explanationHi || '',
+        questionText: s.questionText || '',
+        options: s.options || [],
+        explanation: s.explanation || '',
+      };
+    });
+
+    try {
+      const res = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
+        ai.interactions.create({
+          model,
+          system_instruction: `You are an expert bilingual Indian exam translator (Hindi ↔ English) for CGPSC, CGVYAPAM, SSC, UPSC, JEE, and State PCS questions.
+STRICT RULES:
+1. For EVERY item in the input array, output BOTH:
+   - Accurate Hindi in pure Unicode Devanagari ("questionTextHi", "optionsHi" with A/B/C/D, "explanationHi").
+   - Accurate natural English ("questionText", "options" with A/B/C/D, "explanation").
+2. If an item only has Hindi (or English contains copied Hindi), TRANSLATE the entire question stem (including every numbered statement 1., 2., 3., 4., Assertion [A], Reason [R], List-I, List-II using \\n line breaks), ALL 4 options A–D, and the explanation into accurate, crisp English! NEVER leave Devanagari Hindi inside the English fields.
+3. If an item only has English (or Hindi contains copied English), TRANSLATE the entire stem, all 4 options A–D, and explanation into crisp Unicode Devanagari Hindi.
+4. Keep numbers, years, constitutional article numbers (e.g., 342), acronyms (CGPSC, SC/ST), and proper nouns accurate (transliterate Indian tribe/place names cleanly into English, e.g., "गोंड" -> "Gond", "हल्बा" -> "Halba", "उरांव" -> "Oraon", "भतरा" -> "Bhatra", "बिरहोर" -> "Birhor", "मुरिया" -> "Muria", "घोटुल" -> "Ghotul").
+5. Do NOT include "(A) ... (B) ..." options inside questionText or questionTextHi — put options strictly in the options/optionsHi arrays.
+6. Preserve the exact "index" integer for each item.`,
+          input: `Translate and complete BOTH Hindi and English for every MCQ below:\n${JSON.stringify(payload)}`,
+          ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: TRANSLATE_BATCH_SCHEMA,
+          },
+          store: false,
+        }),
+      );
+
+      const parsed = safeParseJsonObject(res.output_text || '');
+      const items = Array.isArray(parsed?.items) ? parsed.items : [];
+      for (const rawItem of items) {
+        const it = (rawItem ?? {}) as Record<string, unknown>;
+        const targetIdx = Number(it.index);
+        if (!Number.isInteger(targetIdx) || !result[targetIdx]) continue;
+        const cleanOpts = (arr: unknown) => {
+          if (!Array.isArray(arr)) return undefined;
+          const out = arr
+            .slice(0, 4)
+            .map((o, oIdx) => {
+              const obj = (o ?? {}) as Record<string, unknown>;
+              const rawLbl = String(obj.label ?? '').trim().toUpperCase().replace(/[().:\-\s]/g, '');
+              const lbl =
+                rawLbl === 'A' || rawLbl === 'B' || rawLbl === 'C' || rawLbl === 'D'
+                  ? (rawLbl as 'A' | 'B' | 'C' | 'D')
+                  : labelsArr[oIdx] ?? 'A';
+              return {
+                label: lbl,
+                text: dedupeSlashSegments(sanitizeString(obj.text, 280)),
+              };
+            })
+            .filter((o) => o.text.length > 0);
+          return out.length > 0 ? out : undefined;
+        };
+
+        const prev = result[targetIdx];
+        const newHiStem = stripLeakedInlineOptions(sanitizeString(it.questionTextHi, 1800));
+        const newEnStem = stripLeakedInlineOptions(sanitizeString(it.questionText, 1800));
+        const newHiOpts = cleanOpts(it.optionsHi);
+        const newEnOpts = cleanOpts(it.options);
+        const newHiExp = sanitizeString(it.explanationHi, 800);
+        const newEnExp = sanitizeString(it.explanation, 800);
+
+        const nextHiStem = newHiStem || prev.questionTextHi;
+        const nextEnStem = newEnStem || prev.questionText;
+        if (
+          nextHiStem !== prev.questionTextHi ||
+          nextEnStem !== prev.questionText ||
+          Boolean(newHiOpts) ||
+          Boolean(newEnOpts)
+        ) {
+          translatedCount += 1;
+        }
+
+        result[targetIdx] = {
+          ...prev,
+          layout: bilingualLayoutName,
+          questionTextHi: nextHiStem,
+          questionText: nextEnStem,
+          optionsHi: newHiOpts || prev.optionsHi,
+          options: newEnOpts || prev.options,
+          explanationHi: newHiExp || prev.explanationHi,
+          explanation: newEnExp || prev.explanation,
+        };
+      }
+    } catch (err) {
+      console.error('Bilingual translation batch failed:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return { slides: result.map(finalizeMcqMirror), translatedCount };
+}
+
 async function repairIncompleteMcqSlide(
   ai: GoogleGenAI,
   incomplete: ReturnType<typeof normalizeSlide>,
@@ -769,18 +1076,21 @@ Re-read the attached page and output the COMPLETE JSON for this exact question.
   });
 
   try {
-    const res = await ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
-      system_instruction:
-        'You recover missing question text and options A-D for a single MCQ slide quickly. Always populate questionText, options (all 4 A-D), and for bilingual mode questionTextHi + optionsHi in crisp Unicode Devanagari.',
-      input: repairInput,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: SINGLE_SLIDE_SCHEMA,
-      },
-      store: false,
-    });
+    const res = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
+      ai.interactions.create({
+        model,
+        system_instruction:
+          'You recover missing question text and options A-D for a single MCQ slide quickly. Always populate questionText, options (all 4 A-D), and for bilingual mode questionTextHi + optionsHi in crisp Unicode Devanagari.',
+        input: repairInput,
+        ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: SINGLE_SLIDE_SCHEMA,
+        },
+        store: false,
+      }),
+    );
     const parsed = safeParseJsonObject(res.output_text || '');
     if (!parsed) return incomplete;
     const repaired = normalizeSlide(
@@ -1049,8 +1359,8 @@ const app = express();
       const deckType = ALLOWED_DECK_TYPES.has(rawDeckType) ? rawDeckType : 'hybrid';
       const rawCompiler = sanitizeString(body.compilerTarget, 40);
       const compilerTarget = ALLOWED_COMPILERS.has(rawCompiler) ? rawCompiler : 'pptx';
-      const classLabel = sanitizeString(body.classLabel, 120) || 'Class 12 · Batch A';
-      const instituteName = sanitizeString(body.instituteName, 120) || 'Your Institute';
+      const classLabel = sanitizeString(body.classLabel, 120);
+      const instituteName = sanitizeString(body.instituteName, 120) || 'Kalpvriksha Tutorials';
       const subjectHint = sanitizeString(body.subject, 120);
       const includeAnswers = body.includeAnswers !== false;
       const includeSummary = body.includeSummary !== false;
@@ -1090,7 +1400,9 @@ const app = express();
       }
       inputContent.push({
         type: 'text',
-        text: `Institute: ${instituteName}\nClass: ${classLabel}\n${
+        text: `Institute: ${instituteName}\n${
+          classLabel ? `Class: ${classLabel}\n` : ''
+        }${
           subjectHint ? `Subject: ${subjectHint}\n` : ''
         }Format: ${deckType}\nCompiler: ${compilerTarget}\nRequest: ${
           prompt || 'Extract ALL questions, notes, and formulas into clean digital-board slides.'
@@ -1132,7 +1444,8 @@ const app = express();
       res.json({
         deckTitle: sanitizeString(parsedJson.deckTitle, 180) || 'Untitled Lecture Deck',
         deckSubtitle:
-          sanitizeString(parsedJson.deckSubtitle, 240) || `${classLabel} · ${instituteName}`,
+          sanitizeString(parsedJson.deckSubtitle, 240) ||
+          [classLabel, instituteName].filter(Boolean).join(' · '),
         subject: sanitizeString(parsedJson.subject, 100) || subjectHint || 'General Studies',
         extractedSummary: sanitizeString(parsedJson.extractedSummary, 500) || undefined,
         slides,
@@ -1181,8 +1494,8 @@ const app = express();
       const deckType = ALLOWED_DECK_TYPES.has(rawDeckType) ? rawDeckType : 'hybrid';
       const rawCompiler = sanitizeString(body.compilerTarget, 40);
       const compilerTarget = ALLOWED_COMPILERS.has(rawCompiler) ? rawCompiler : 'pptx';
-      const classLabel = sanitizeString(body.classLabel, 120) || 'Class 12 · Batch A';
-      const instituteName = sanitizeString(body.instituteName, 120) || 'Your Institute';
+      const classLabel = sanitizeString(body.classLabel, 120);
+      const instituteName = sanitizeString(body.instituteName, 120) || 'Kalpvriksha Tutorials';
       const subjectHint = sanitizeString(body.subject, 120);
       const includeAnswers = body.includeAnswers !== false;
       const includeSummary = body.includeSummary !== false;
@@ -1276,14 +1589,18 @@ const app = express();
 CRITICAL RULES:
 1. EXTRACT EVERY SINGLE VISIBLE QUESTION, MCQ (with exact options A, B, C, D and printed questionNumber), definition, formula, and concept on this page. DO NOT skip, truncate, summarize, or drop ANY question — even if there are 15 or 20 questions on this single page!
 2. If the image or scan is rotated sideways (90° or 270°) or upside down, mentally rotate it and read EVERY column cleanly in upright orientation.
-3. Preserve the EXACT original language of the source text (e.g., Hindi/Devanagari stays pure crisp Unicode Devanagari, English stays English) unless the teacher's request explicitly asks to translate.
+3. ${
+            bilingualMcq
+              ? 'MANDATORY BILINGUAL TRANSLATION: Because Bilingual MCQ mode is ON, you MUST populate BOTH pure Unicode Devanagari Hindi (questionTextHi, optionsHi A-D, explanationHi) AND accurate natural English (questionText, options A-D, explanation) for EVERY MCQ. If the page is only in Hindi, TRANSLATE every stem, numbered statement, Assertion/Reason, List-I/List-II, option A-D, and explanation into crisp English — NEVER copy Hindi into the English fields. If the page is only in English, translate accurately into Hindi.'
+              : 'Preserve the EXACT original language of the source text (e.g., Hindi/Devanagari stays pure crisp Unicode Devanagari, English stays English) unless the teacher\'s request explicitly asks to translate.'
+          }
 4. Put math expressions in valid LaTeX syntax inside the "formula" field (without outer $ delimiters). Never wrap normal text in markdown ** or #.
 5. Do NOT emit a generic "title" slide or "summary" slide for this page — return ONLY the extracted content / MCQ slides from this page (except include deckTitle, deckSubtitle, and subject metadata).
 6. For every MCQ slide: ${
             bilingualMcq
-              ? `use "layout": "${bilingualLayoutName}" with BOTH accurate Hindi (Unicode Devanagari in questionTextHi, optionsHi A-D, explanationHi) AND accurate English (questionText, options A-D, explanation). Translate cleanly if the source page only shows one language.`
+              ? `use "layout": "${bilingualLayoutName}" with BOTH accurate Hindi (Unicode Devanagari in questionTextHi, optionsHi A-D, explanationHi) AND accurate English (questionText, options A-D, explanation). NEVER copy Hindi into English fields or vice-versa.`
               : 'use "layout": "mcq" with exact options A/B/C/D.'
-          } NEVER omit questionText or options — every MCQ MUST include a complete questionText AND all 4 options as [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}]. For "Match the Following" (List-I / List-II) questions, write BOTH List-I and List-II lines separated by \\n inside questionText / questionTextHi and put the 4 matching code combinations inside options / optionsHi A-D. NEVER put MCQ answers only in a summary slide. Preserve exact printed questionNumber and ${
+          } NEVER include "(A) ... (B) ... (C) ... (D) ..." options inside questionText or questionTextHi — put options strictly in the options / optionsHi arrays as [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}]. For "Match the Following" (List-I / List-II) or multi-statement (1., 2., 3., 4.) questions, write each line separated by \\n inside questionText / questionTextHi. NEVER put MCQ answers only in a summary slide. Preserve exact printed questionNumber and ${
             includeAnswers
               ? 'use the printed answer key (उत्तर) if shown or solve accurately for correctAnswer, with concise explanation'
               : 'include a short hint in explanation'
@@ -1380,8 +1697,12 @@ CRITICAL RULES:
               detectedSubject = sanitizeString(parsed.subject, 100);
             }
             const rawSlides = Array.isArray(parsed.slides) ? parsed.slides : [];
-            const pageSlides = rawSlides
-              .map((s, idx) => normalizeSlide((s ?? {}) as Record<string, unknown>, allSlides.length + idx))
+            let pageSlides = rawSlides
+              .map((s, idx) =>
+                normalizeSlide((s ?? {}) as Record<string, unknown>, allSlides.length + idx, {
+                  preserveMissingTranslation: bilingualMcq,
+                }),
+              )
               .filter((s) => s.layout !== 'title' && s.layout !== 'summary');
 
             for (let psIdx = 0; psIdx < pageSlides.length; psIdx++) {
@@ -1400,6 +1721,10 @@ CRITICAL RULES:
                 );
               }
               pageSlides[psIdx] = ps;
+            }
+            if (bilingualMcq && pageSlides.length > 0) {
+              const translated = await ensureBilingualMcqSlides(ai, pageSlides, bilingualLayoutName);
+              pageSlides = translated.slides;
             }
 
             for (const ps of pageSlides) {
@@ -1464,7 +1789,8 @@ CRITICAL RULES:
         }
 
         const finalTitle = deckTitle || `${detectedSubject || 'Lecture'} Practice Deck`;
-        const finalSubtitle = deckSubtitle || `${classLabel} · ${instituteName}`;
+        const finalSubtitle =
+          deckSubtitle || [classLabel, instituteName].filter(Boolean).join(' · ');
 
         const finalSlides: Array<ReturnType<typeof normalizeSlide>> = [
           normalizeSlide(
@@ -1551,15 +1877,19 @@ CRITICAL RULES:
       const systemInstruction = `You are an expert educational content designer preparing crisp, classroom-ready 16:9 digital-board presentation slides for teachers and coaching institutes.
 Rules:
 1. Extract ALL readable text, definitions, derivations, numerical values, equations, and MCQ questions/options faithfully from the uploaded file/image. If rotated 90° or 270°, read it upright.
-2. Preserve the EXACT original language of the source (keep Hindi/Devanagari as pure crisp Unicode Devanagari, English as English) unless the teacher explicitly asks to translate.
+2. ${
+        bilingualMcq
+          ? 'MANDATORY BILINGUAL TRANSLATION: Because Bilingual MCQ mode is ON, you MUST populate BOTH pure Unicode Devanagari Hindi (questionTextHi, optionsHi A-D, explanationHi) AND accurate natural English (questionText, options A-D, explanation) for EVERY MCQ. If the source is only in Hindi, TRANSLATE every stem, numbered statement, Assertion/Reason, List-I/List-II, option A-D, and explanation into crisp English — NEVER copy Hindi into English fields. If the source is only in English, translate accurately into Hindi.'
+          : 'Preserve the EXACT original language of the source (keep Hindi/Devanagari as pure crisp Unicode Devanagari, English as English) unless the teacher explicitly asks to translate.'
+      }
 3. Express mathematical formulas in valid LaTeX syntax inside the "formula" field (without outer $$ or $ delimiters).
 4. NEVER wrap bullets in markdown asterisks (**bold**) or hash symbols (#). Output plain clean text.
 5. ${slideInstruction}
 6. Every MCQ slide MUST use ${
         bilingualMcq
-          ? `"layout": "${bilingualLayoutName}" with BOTH Hindi (questionTextHi, optionsHi A-D, explanationHi in crisp Unicode Devanagari) AND English (questionText, options A-D, explanation), translating accurately if source is single-language`
+          ? `"layout": "${bilingualLayoutName}" with BOTH Hindi (questionTextHi, optionsHi A-D, explanationHi in crisp Unicode Devanagari) AND English (questionText, options A-D, explanation). NEVER copy Hindi into English fields.`
           : '"layout": "mcq" with options A, B, C, D and questionText'
-      }. NEVER omit questionText or options — every MCQ MUST have all 4 non-empty options A–D. For "Match the Following" (List-I / List-II) questions, include the full stem PLUS List-I and List-II lines separated by \\n inside questionText and questionTextHi, and put the 4 matching code combinations (e.g. "1-(d), 2-(a), 3-(c), 4-(b)") inside options and optionsHi A–D. Keep explanations concise (1-2 short sentences) so the JSON always completes cleanly. NEVER leave an MCQ blank or put its answer only on the summary slide. Include questionNumber and ${
+      }. NEVER include "(A) ... (B) ... (C) ... (D) ..." options inside questionText or questionTextHi — put options strictly in options / optionsHi arrays. For "Match the Following" (List-I / List-II) or multi-statement questions, include every line separated by \\n inside questionText and questionTextHi. Keep explanations concise (1-2 short sentences) so the JSON always completes cleanly. NEVER leave an MCQ blank or put its answer only on the summary slide. Include questionNumber and ${
         includeAnswers ? 'correctAnswer and a clear explanation' : 'a brief hint in explanation'
       }.
 7. ${includeSummary ? 'Include a concise final "summary" slide.' : 'No final summary slide is strictly required.'}
@@ -1584,8 +1914,7 @@ Rules:
       inputContent.push({
         type: 'text',
         text: `Institute: ${instituteName}
-Class / Batch: ${classLabel}
-${subjectHint ? `Subject: ${subjectHint}\n` : ''}Deck Format: ${deckType}
+${classLabel ? `Class / Batch: ${classLabel}\n` : ''}${subjectHint ? `Subject: ${subjectHint}\n` : ''}Deck Format: ${deckType}
 Compiler Target: ${compilerTarget}
 Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp digital-board deck without skipping anything.'}`,
       });
@@ -1780,18 +2109,21 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
           headline: 'Re-reading full JSON output to complete every slide',
         });
         try {
-          const fallbackRes = await ai.interactions.create({
-            model: 'gemini-3.5-flash-lite',
-            system_instruction: systemInstruction,
-            input: inputContent,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: SLIDE_SCHEMA,
-            },
-            stream: false,
-            store: false,
-          });
+          const fallbackRes = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
+            ai.interactions.create({
+              model,
+              system_instruction: systemInstruction,
+              input: inputContent,
+              ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: SLIDE_SCHEMA,
+              },
+              stream: false,
+              store: false,
+            }),
+          );
           const fallbackParsed = safeParseJsonObject(fallbackRes.output_text || '');
           if (fallbackParsed && Array.isArray(fallbackParsed.slides) && fallbackParsed.slides.length > 0) {
             parsedJson = fallbackParsed;
@@ -1814,8 +2146,10 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
         return;
       }
 
-      const slides = rawSlides.map((s, idx) => {
-        const normalized = normalizeSlide((s ?? {}) as Record<string, unknown>, idx);
+      let slides = rawSlides.map((s, idx) => {
+        const normalized = normalizeSlide((s ?? {}) as Record<string, unknown>, idx, {
+          preserveMissingTranslation: bilingualMcq,
+        });
         return bilingualMcq && normalized.layout === 'mcq'
           ? { ...normalized, layout: bilingualLayoutName }
           : normalized;
@@ -1826,7 +2160,7 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
         if (isMcqSlideIncomplete(slides[i]) && !clientClosed) {
           sendEvent('status', {
             phase: 'finalize',
-            percent: 97,
+            percent: 96,
             headline: `Recovering complete text and options for Q${slides[i].questionNumber ?? i + 1}`,
           });
           slides[i] = await repairIncompleteMcqSlide(
@@ -1840,10 +2174,21 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
         }
       }
 
+      if (bilingualMcq && !clientClosed) {
+        sendEvent('status', {
+          phase: 'finalize',
+          percent: 98,
+          headline: 'Translating & verifying Hindi ↔ English MCQs…',
+        });
+        const translated = await ensureBilingualMcqSlides(ai, slides, bilingualLayoutName);
+        slides = translated.slides;
+      }
+
       sendEvent('complete', {
         deckTitle: sanitizeString(parsedJson.deckTitle, 180) || 'Untitled Lecture Deck',
         deckSubtitle:
-          sanitizeString(parsedJson.deckSubtitle, 240) || `${classLabel} · ${instituteName}`,
+          sanitizeString(parsedJson.deckSubtitle, 240) ||
+          [classLabel, instituteName].filter(Boolean).join(' · '),
         subject: sanitizeString(parsedJson.subject, 100) || subjectHint || 'General Studies',
         extractedSummary: sanitizeString(parsedJson.extractedSummary, 500) || undefined,
         slides,
@@ -1893,14 +2238,18 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
 CRITICAL RULES:
 1. EXTRACT EVERY SINGLE VISIBLE QUESTION, MCQ (with exact options A, B, C, D and printed questionNumber), definition, formula, and concept on this page. DO NOT skip, truncate, summarize, or drop ANY question — even if there are 15 or 20 questions on this single page!
 2. If the image or scan is rotated sideways (90° or 270°) or upside down, mentally rotate it and read EVERY column cleanly in upright orientation.
-3. Preserve the EXACT original language of the source text (e.g., Hindi/Devanagari stays pure crisp Unicode Devanagari, English stays English) unless the teacher's request explicitly asks to translate.
+3. ${
+        bilingualMcq
+          ? 'MANDATORY BILINGUAL TRANSLATION: Because Bilingual MCQ mode is ON, you MUST populate BOTH pure Unicode Devanagari Hindi (questionTextHi, optionsHi A-D, explanationHi) AND accurate natural English (questionText, options A-D, explanation) for EVERY MCQ. If this page is only in Hindi, TRANSLATE every stem, numbered statement, Assertion/Reason, List-I/List-II, option A-D, and explanation into crisp English — NEVER copy Hindi into the English fields. If this page is only in English, translate accurately into Hindi.'
+          : 'Preserve the EXACT original language of the source text (e.g., Hindi/Devanagari stays pure crisp Unicode Devanagari, English stays English) unless the teacher\'s request explicitly asks to translate.'
+      }
 4. Put math expressions in valid LaTeX syntax inside the "formula" field (without outer $ delimiters). Never wrap normal text in markdown ** or #.
 5. Do NOT emit a generic "title" slide or "summary" slide for this page — return ONLY the extracted content / MCQ slides from this page (except include deckTitle, deckSubtitle, and subject metadata).
 6. For every MCQ slide: ${
         bilingualMcq
-          ? `use "layout": "${bilingualLayoutName}" with BOTH accurate Hindi (Unicode Devanagari in questionTextHi, optionsHi A-D, explanationHi) AND accurate English (questionText, options A-D, explanation). Translate cleanly if the source page only shows one language.`
+          ? `use "layout": "${bilingualLayoutName}" with BOTH accurate Hindi (Unicode Devanagari in questionTextHi, optionsHi A-D, explanationHi) AND accurate English (questionText, options A-D, explanation). NEVER copy Hindi into English fields.`
           : 'use "layout": "mcq" with exact options A/B/C/D.'
-      } NEVER omit questionText or options — every MCQ MUST include a complete questionText AND all 4 options as [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}]. For "Match the Following" (List-I / List-II) questions, write BOTH List-I and List-II lines separated by \\n inside questionText / questionTextHi and put the 4 matching code combinations inside options / optionsHi A-D. NEVER put MCQ answers only in a summary slide. Preserve exact printed questionNumber and ${
+      } NEVER include "(A) ... (B) ... (C) ... (D) ..." options inside questionText or questionTextHi — put options strictly in the options / optionsHi arrays as [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}]. For "Match the Following" (List-I / List-II) or multi-statement (1., 2., 3., 4.) questions, write each line separated by \\n inside questionText / questionTextHi. NEVER put MCQ answers only in a summary slide. Preserve exact printed questionNumber and ${
         includeAnswers
           ? 'use the printed answer key (उत्तर) if shown or solve accurately for correctAnswer, with concise explanation'
           : 'include a short hint in explanation'
@@ -1964,9 +2313,11 @@ CRITICAL RULES:
         }
 
         const rawSlides = Array.isArray(parsed.slides) ? parsed.slides : [];
-        const pageSlides = rawSlides
+        let pageSlides = rawSlides
           .map((s, idx) =>
-            normalizeSlide((s ?? {}) as Record<string, unknown>, extractedSlides.length + idx),
+            normalizeSlide((s ?? {}) as Record<string, unknown>, extractedSlides.length + idx, {
+              preserveMissingTranslation: bilingualMcq,
+            }),
           )
           .filter((s) => s.layout !== 'title' && s.layout !== 'summary');
 
@@ -1986,6 +2337,10 @@ CRITICAL RULES:
             );
           }
           pageSlides[psIdx] = ps;
+        }
+        if (bilingualMcq && pageSlides.length > 0) {
+          const translated = await ensureBilingualMcqSlides(ai, pageSlides, bilingualLayoutName);
+          pageSlides = translated.slides;
         }
 
         extractedSlides.push(...pageSlides);
@@ -2047,6 +2402,141 @@ CRITICAL RULES:
       res.json({ slide: { ...normalized, id: existingId } });
     } catch (err) {
       const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // One-click Hindi <-> English bilingual translation & cleanup for existing MCQ slides
+  app.post('/api/translate-bilingual', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const inputSlides = Array.isArray(body.slides) ? body.slides : [];
+      if (inputSlides.length === 0) {
+        res.status(400).json({ error: 'Please provide at least one slide to translate.' });
+        return;
+      }
+      const layoutName: 'mcq-bilingual' | 'mcq-bilingual-stacked' =
+        body.bilingualMcqLayout === 'split' ? 'mcq-bilingual' : 'mcq-bilingual-stacked';
+
+      const originalIds = inputSlides.map((s, idx) => {
+        const obj = (s ?? {}) as Record<string, unknown>;
+        return typeof obj.id === 'string' && obj.id ? obj.id : `slide-${idx}`;
+      });
+      const normalized = inputSlides.map((s, idx) =>
+        normalizeSlide((s ?? {}) as Record<string, unknown>, idx, {
+          preserveMissingTranslation: true,
+        }),
+      );
+
+      const ai = getGeminiClient();
+      const { slides: translated, translatedCount } = await ensureBilingualMcqSlides(
+        ai,
+        normalized,
+        layoutName,
+      );
+      const withIds = translated.map((s, idx) => ({ ...s, id: originalIds[idx] }));
+
+      res.json({ slides: withIds, translatedCount });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      console.error('Bilingual translate error:', err instanceof Error ? err.message : String(err));
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // Contextual slide generator: append 1-10 AI-crafted slides directly into an open Studio deck
+  app.post('/api/generate-slides-append', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const topicPrompt = sanitizeString(body.topicPrompt, 1500);
+      if (!topicPrompt) {
+        res.status(400).json({ error: 'Describe what slides you want to add.' });
+        return;
+      }
+      const deckTitle = sanitizeString(body.deckTitle, 180) || 'Lecture Deck';
+      const subject = sanitizeString(body.subject, 120) || 'General Studies';
+      const deckType = ALLOWED_DECK_TYPES.has(String(body.deckType))
+        ? String(body.deckType)
+        : 'hybrid';
+      const count = Math.max(1, Math.min(10, Math.round(Number(body.count) || 3)));
+      const includeAnswers = body.includeAnswers !== false;
+      const bilingualMcq = body.bilingualMcq === true;
+      const bilingualLayoutName: 'mcq-bilingual' | 'mcq-bilingual-stacked' =
+        body.bilingualMcqLayout === 'stacked' ? 'mcq-bilingual-stacked' : 'mcq-bilingual';
+      const startQuestionNumber = Math.max(1, Math.round(Number(body.startQuestionNumber) || 1));
+      const existingTitles = Array.isArray(body.existingTitles)
+        ? body.existingTitles.slice(-15).map((t) => sanitizeString(t, 100)).filter(Boolean)
+        : [];
+
+      const ai = getGeminiClient();
+      const systemInstruction = `You are expanding an existing classroom slide deck titled "${deckTitle}" (Subject: ${subject}).
+Generate EXACTLY ${count} crisp, publication-grade 16:9 slide(s) matching the teacher's request below.
+RULES:
+1. Do NOT generate a duplicate cover "title" slide unless explicitly requested. Output ready-to-insert content/visual/MCQ slides.
+2. ${RICH_VISUAL_ELEMENTS_GUIDE}
+3. For MCQ slides: ${
+        bilingualMcq
+          ? `use "layout": "${bilingualLayoutName}" with BOTH pure Unicode Devanagari Hindi (questionTextHi, optionsHi A-D, explanationHi) AND natural English (questionText, options A-D, explanation). Start questionNumber at ${startQuestionNumber} and increment sequentially.`
+          : `use "layout": "mcq" with options A-D, start questionNumber at ${startQuestionNumber}, and ${
+              includeAnswers ? 'include correctAnswer and concise explanation' : 'include a brief hint'
+            }.`
+      }
+4. Use clean plain text without markdown ** or # markers; put LaTeX math in "formula" without outer $.
+5. Deck style context: ${getDeckTypeGuide(deckType)}`;
+
+      const userPrompt = `Existing slide titles in this deck (avoid duplicating): ${existingTitles.join(' | ') || '(none)'}
+
+Teacher request to generate ${count} new slide(s):
+${topicPrompt}`;
+
+      const interaction = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
+        ai.interactions.create({
+          model,
+          system_instruction: systemInstruction,
+          input: userPrompt,
+          ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: SLIDE_SCHEMA,
+          },
+          store: false,
+        }),
+      );
+
+      const parsed = safeParseJsonObject(interaction.output_text || '');
+      const rawSlides = parsed && Array.isArray(parsed.slides) ? parsed.slides : [];
+      if (rawSlides.length === 0) {
+        res.status(502).json({ error: 'Could not generate additional slides. Try rephrasing.' });
+        return;
+      }
+
+      const stampedBase = Date.now();
+      let slides = rawSlides
+        .slice(0, count)
+        .map((s, idx) => {
+          const normalized = normalizeSlide((s ?? {}) as Record<string, unknown>, idx, {
+            preserveMissingTranslation: bilingualMcq,
+          });
+          return {
+            ...normalized,
+            id: `slide-${stampedBase}-ai-${idx}`,
+            layout:
+              bilingualMcq && normalized.layout === 'mcq'
+                ? bilingualLayoutName
+                : normalized.layout,
+          };
+        });
+
+      if (bilingualMcq && slides.length > 0) {
+        const translated = await ensureBilingualMcqSlides(ai, slides, bilingualLayoutName);
+        slides = translated.slides;
+      }
+
+      res.json({ slides });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      console.error('Append slides error:', err instanceof Error ? err.message : String(err));
       res.status(mapped.status).json({ error: mapped.message });
     }
   });

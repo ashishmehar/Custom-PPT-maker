@@ -107,10 +107,39 @@ function loadJson<T>(key: string, fallback: T): T {
 }
 
 function saveJson<T>(key: string, value: T) {
+  const payload = JSON.stringify(value);
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem(key, payload);
   } catch {
-    // Ignore storage quota issues when large logos are stored
+    // Free up space from recentDecks archive so activeDeck and brandKit always persist
+    try {
+      if (key === STORAGE_KEYS.recentDecks && Array.isArray(value)) {
+        for (const keep of [6, 3, 1]) {
+          try {
+            localStorage.setItem(key, JSON.stringify(value.slice(0, keep)));
+            return;
+          } catch {
+            // Try smaller slice
+          }
+        }
+        return;
+      }
+      const existingRecent = loadJson<GeneratedDeck[]>(STORAGE_KEYS.recentDecks, []);
+      if (existingRecent.length > 2) {
+        localStorage.setItem(
+          STORAGE_KEYS.recentDecks,
+          JSON.stringify(existingRecent.slice(0, 2)),
+        );
+        localStorage.setItem(key, payload);
+        return;
+      }
+      if (existingRecent.length > 0) {
+        localStorage.removeItem(STORAGE_KEYS.recentDecks);
+        localStorage.setItem(key, payload);
+      }
+    } catch {
+      // Final fallback when browser storage is completely disabled
+    }
   }
 }
 
@@ -121,6 +150,32 @@ const NAV_ITEMS: Array<{ id: AppView; label: string; path: string }> = WORKSPACE
     path: ROUTES[id].path,
   }),
 );
+
+function upgradeLegacyDefaultBrandKit(kit: BrandKit): BrandKit {
+  const isUntouchedLegacy =
+    kit.id === 'default-academy' &&
+    kit.instituteName === 'Horizon Science Academy' &&
+    !kit.logoDataUrl;
+  if (!isUntouchedLegacy) return kit;
+  return {
+    ...DEFAULT_BRAND_KIT,
+    palette: kit.palette || DEFAULT_BRAND_KIT.palette,
+    fontScale: kit.fontScale,
+  };
+}
+
+function upgradeLegacyDeckBrandKit(deck: GeneratedDeck): GeneratedDeck {
+  const upgradedKit = upgradeLegacyDefaultBrandKit(deck.brandKit);
+  if (upgradedKit === deck.brandKit) return deck;
+  return {
+    ...deck,
+    brandKit: upgradedKit,
+    classLabel:
+      deck.id === 'sample-optics-deck' && deck.classLabel === 'Class 12 · JEE & Board Batch'
+        ? ''
+        : deck.classLabel,
+  };
+}
 
 export default function App() {
   const [view, setViewState] = useState<AppView>(() =>
@@ -156,16 +211,18 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
   const [brandKit, setBrandKit] = useState<BrandKit>(() =>
-    loadJson<BrandKit>(STORAGE_KEYS.brandKit, DEFAULT_BRAND_KIT),
+    upgradeLegacyDefaultBrandKit(loadJson<BrandKit>(STORAGE_KEYS.brandKit, DEFAULT_BRAND_KIT)),
   );
   const [savedKits, setSavedKits] = useState<BrandKit[]>(() =>
     loadJson<BrandKit[]>(STORAGE_KEYS.savedKits, []),
   );
   const [activeDeck, setActiveDeck] = useState<GeneratedDeck>(() =>
-    loadJson<GeneratedDeck>(STORAGE_KEYS.activeDeck, SAMPLE_DECK),
+    upgradeLegacyDeckBrandKit(loadJson<GeneratedDeck>(STORAGE_KEYS.activeDeck, SAMPLE_DECK)),
   );
   const [recentDecks, setRecentDecks] = useState<GeneratedDeck[]>(() =>
-    loadJson<GeneratedDeck[]>(STORAGE_KEYS.recentDecks, [SAMPLE_DECK]),
+    loadJson<GeneratedDeck[]>(STORAGE_KEYS.recentDecks, [SAMPLE_DECK]).map(
+      upgradeLegacyDeckBrandKit,
+    ),
   );
 
   const [isGenerating, setIsGenerating] = useState(false);
@@ -247,6 +304,38 @@ export default function App() {
 
   const handleDeleteRecentDeck = (id: string) => {
     setRecentDecks((prev) => prev.filter((d) => d.id !== id));
+  };
+
+  const handleDuplicateRecentDeck = (deck: GeneratedDeck) => {
+    const now = new Date().toISOString();
+    const copy: GeneratedDeck = {
+      ...deck,
+      id: `deck-${Date.now()}-copy`,
+      title: `${deck.title} (Copy)`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setRecentDecks((prev) => [copy, ...prev].slice(0, 12));
+  };
+
+  const handleImportDeck = (imported: GeneratedDeck) => {
+    const now = new Date().toISOString();
+    const normalizedDeck: GeneratedDeck = {
+      ...imported,
+      id: `deck-${Date.now()}-imp`,
+      title: imported.title || 'Imported Deck',
+      slides: Array.isArray(imported.slides) ? imported.slides : [],
+      brandKit: imported.brandKit
+        ? upgradeLegacyDefaultBrandKit(imported.brandKit)
+        : brandKit,
+      createdAt: imported.createdAt || now,
+      updatedAt: now,
+    };
+    setActiveDeck(normalizedDeck);
+    setBrandKit(normalizedDeck.brandKit);
+    setRecentDecks((prev) => [normalizedDeck, ...prev].slice(0, 12));
+    setActiveSlideIndex(0);
+    setView('studio');
   };
 
   const stopElapsedTimer = () => {
@@ -437,30 +526,17 @@ export default function App() {
           };
         });
 
-        for (let i = 0; i < totalPages; i++) {
-          if (controller.signal.aborted) return;
-          const img = payload.images[i];
-          const basePct = 14 + Math.round((i / totalPages) * 76);
+        const CONCURRENCY = Math.min(2, totalPages);
+        const pageSlidesBuckets: Slide[][] = Array.from({ length: totalPages }, () => []);
+        const pageErrors: Array<{ pageIndex: number; error: unknown }> = [];
+        let completedPages = 0;
+        let totalSlidesFound = 0;
+        let nextPageCursor = 0;
+        let fatalError: unknown = null;
 
-          setGenerationProgress((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  phase: 'generating',
-                  percent: Math.max(prev.percent, basePct),
-                  headline: `Scanning ${i + 1} of ${totalPages}: ${img.name}`,
-                  steps: prev.steps.map((s) =>
-                    s.id === 'generating'
-                      ? {
-                          ...s,
-                          status: 'active',
-                          label: `Extracting page ${i + 1} of ${totalPages} (${allSlides.length} slides found)`,
-                        }
-                      : s,
-                  ),
-                }
-              : prev,
-          );
+        const processPage = async (pageIdx: number) => {
+          if (controller.signal.aborted || fatalError) return;
+          const img = payload.images[pageIdx];
 
           try {
             const pageRes = await fetch('/api/extract-page', {
@@ -477,7 +553,7 @@ export default function App() {
                 instituteName: brandKit.instituteName,
                 classLabel: brandKit.classLabel,
                 subject: brandKit.subject,
-                pageIndex: i,
+                pageIndex: pageIdx,
                 totalPages,
               }),
             });
@@ -490,13 +566,17 @@ export default function App() {
               } catch {
                 detail = '';
               }
-              if (allSlides.length === 0 && i === totalPages - 1) {
-                throw new Error(detail || `Could not read page ${i + 1} (HTTP ${pageRes.status}).`);
-              }
               if (pageRes.status === 401 || pageRes.status === 403) {
-                throw new Error(detail || 'API key rejected by server. Please verify GEMINI_API_KEY.');
+                fatalError = new Error(
+                  detail || 'API key rejected by server. Please verify GEMINI_API_KEY.',
+                );
+                return;
               }
-              const skipLine = `Page ${i + 1}/${totalPages} (${img.name}): skipped — keeping ${allSlides.length} slide${allSlides.length === 1 ? '' : 's'}.\n`;
+              pageErrors.push({
+                pageIndex: pageIdx,
+                error: new Error(detail || `Could not read page ${pageIdx + 1} (HTTP ${pageRes.status}).`),
+              });
+              const skipLine = `Page ${pageIdx + 1}/${totalPages} (${img.name}): skipped — keeping other extracted slides.\n`;
               thoughtText = (thoughtText + skipLine).slice(-1600);
             } else {
               const pageData = (await pageRes.json()) as {
@@ -510,8 +590,10 @@ export default function App() {
               if (!detectedSubject && pageData.subject) detectedSubject = pageData.subject;
 
               const pageSlides = Array.isArray(pageData.slides) ? pageData.slides : [];
+              pageSlidesBuckets[pageIdx] = pageSlides;
+              totalSlidesFound += pageSlides.length;
+
               for (const ps of pageSlides) {
-                allSlides.push(ps);
                 const isMcq =
                   ps.layout === 'mcq' ||
                   ps.layout === 'mcq-bilingual' ||
@@ -521,37 +603,72 @@ export default function App() {
                 );
               }
 
-              const okLine = `Page ${i + 1}/${totalPages} (${img.name}): extracted ${pageSlides.length} slide${pageSlides.length === 1 ? '' : 's'} (total: ${allSlides.length}).\n`;
+              const okLine = `Page ${pageIdx + 1}/${totalPages} (${img.name}): extracted ${pageSlides.length} slide${pageSlides.length === 1 ? '' : 's'} (total: ${totalSlidesFound}).\n`;
               thoughtText = (thoughtText + okLine).slice(-1600);
             }
           } catch (pageErr) {
             if (controller.signal.aborted) return;
-            if (allSlides.length === 0 && i === totalPages - 1) {
-              throw pageErr;
-            }
             const msg = pageErr instanceof Error ? pageErr.message : 'network error';
             if (/GEMINI_API_KEY|API key/i.test(msg)) {
-              throw pageErr;
+              fatalError = pageErr;
+              return;
             }
-            const errLine = `Page ${i + 1}/${totalPages} (${img.name}): skipped (${msg}) — continuing.\n`;
+            pageErrors.push({ pageIndex: pageIdx, error: pageErr });
+            const errLine = `Page ${pageIdx + 1}/${totalPages} (${img.name}): skipped (${msg}) — continuing.\n`;
             thoughtText = (thoughtText + errLine).slice(-1600);
+          } finally {
+            completedPages += 1;
+            if (!controller.signal.aborted && !fatalError) {
+              const donePct = 14 + Math.round((completedPages / totalPages) * 78);
+              setGenerationProgress((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      phase: 'generating',
+                      percent: Math.min(93, Math.max(prev.percent, donePct)),
+                      slidesDetected: totalSlidesFound,
+                      outputItems: allTitles.slice(-18),
+                      thoughtText,
+                      thinkingMs: Date.now() - thinkingStartAt,
+                      headline: `Extracted ${totalSlidesFound} slides (${completedPages}/${totalPages} pages)`,
+                      steps: prev.steps.map((s) =>
+                        s.id === 'generating'
+                          ? {
+                              ...s,
+                              status: 'active',
+                              label: `Processed ${completedPages} of ${totalPages} pages (${totalSlidesFound} slides found)`,
+                            }
+                          : s,
+                      ),
+                    }
+                  : prev,
+              );
+            }
           }
+        };
 
-          const donePct = 14 + Math.round(((i + 1) / totalPages) * 78);
-          setGenerationProgress((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  phase: 'generating',
-                  percent: Math.min(93, donePct),
-                  slidesDetected: allSlides.length,
-                  outputItems: allTitles.slice(-18),
-                  thoughtText,
-                  thinkingMs: Date.now() - thinkingStartAt,
-                  headline: `Extracted ${allSlides.length} slides from ${i + 1}/${totalPages} pages`,
-                }
-              : prev,
-          );
+        await Promise.all(
+          Array.from({ length: CONCURRENCY }, async () => {
+            while (!controller.signal.aborted && !fatalError) {
+              const current = nextPageCursor;
+              nextPageCursor += 1;
+              if (current >= totalPages) break;
+              await processPage(current);
+            }
+          }),
+        );
+
+        if (controller.signal.aborted) return;
+        if (fatalError) throw fatalError;
+
+        for (const bucket of pageSlidesBuckets) {
+          if (bucket.length > 0) allSlides.push(...bucket);
+        }
+        if (allSlides.length === 0 && pageErrors.length > 0) {
+          const firstErr = pageErrors[0].error;
+          throw firstErr instanceof Error
+            ? firstErr
+            : new Error('No slides could be extracted from the uploaded pages.');
         }
 
         if (controller.signal.aborted) return;
@@ -591,7 +708,8 @@ export default function App() {
         }
 
         const finalTitle = deckTitle || `${detectedSubject || 'Lecture'} Practice Deck`;
-        const finalSubtitle = deckSubtitle || `${brandKit.classLabel} · ${brandKit.instituteName}`;
+        const finalSubtitle =
+          deckSubtitle || [brandKit.classLabel, brandKit.instituteName].filter(Boolean).join(' · ');
         const finalSlides: Slide[] = [
           {
             id: `slide-${Date.now()}-title`,
@@ -1071,6 +1189,8 @@ export default function App() {
             recentDecks={recentDecks}
             onSelectDeck={handleSelectDeck}
             onDeleteRecentDeck={handleDeleteRecentDeck}
+            onDuplicateRecentDeck={handleDuplicateRecentDeck}
+            onImportDeck={handleImportDeck}
             onPaletteSelect={handlePaletteSelect}
             onGenerate={handleGenerate}
             isGenerating={isGenerating}

@@ -1,19 +1,29 @@
 import {
   ArrowDown,
   ArrowUp,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
   Eye,
   EyeOff,
+  KeyRound,
+  Languages,
+  ListOrdered,
   Loader2,
   Maximize2,
   Plus,
+  Redo2,
   Search,
+  Sparkles,
+  StickyNote,
   Trash2,
+  Undo2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GeneratedDeck, McqOption, Slide, SlideLayout } from '../types/deck';
 import SlideCanvas from './SlideCanvas';
 import ResponsiveSlideFrame from './ResponsiveSlideFrame';
@@ -21,6 +31,8 @@ import {
   DEFAULT_FONT_SCALE,
   MAX_FONT_SCALE,
   MIN_FONT_SCALE,
+  isMcqSlide,
+  needsBilingualTranslation,
   normalizeFontScale,
 } from '../utils/mcqHelpers';
 
@@ -69,11 +81,92 @@ export default function SlideStudioView({
   const [isRefining, setIsRefining] = useState(false);
   const [refineError, setRefineError] = useState<string | null>(null);
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const [showRibbonAddMenu, setShowRibbonAddMenu] = useState(false);
+  const [showTranslateMenu, setShowTranslateMenu] = useState(false);
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [translateNotice, setTranslateNotice] = useState<{
+    tone: 'ok' | 'error';
+    text: string;
+  } | null>(null);
   const [slideQuery, setSlideQuery] = useState('');
   const [mobileTab, setMobileTab] = useState<'stage' | 'slides' | 'edit'>('stage');
+  const [canvasZoom, setCanvasZoom] = useState<number>(100);
+  const [showNotesDrawer, setShowNotesDrawer] = useState(false);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [showAiAppendModal, setShowAiAppendModal] = useState(false);
+  const [aiAppendPrompt, setAiAppendPrompt] = useState('');
+  const [aiAppendCount, setAiAppendCount] = useState(3);
+  const [aiAppendBilingual, setAiAppendBilingual] = useState(false);
+  const [isAiAppending, setIsAiAppending] = useState(false);
+  const [aiAppendError, setAiAppendError] = useState<string | null>(null);
+
+  // Undo / Redo history stack (up to 40 deck snapshots)
+  const [historyPast, setHistoryPast] = useState<GeneratedDeck[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<GeneratedDeck[]>([]);
+  const lastDeckIdRef = useRef<string>(deck.id);
+  const lastBurstRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+
+  useEffect(() => {
+    if (lastDeckIdRef.current !== deck.id) {
+      lastDeckIdRef.current = deck.id;
+      setHistoryPast([]);
+      setHistoryFuture([]);
+      setTranslateNotice(null);
+      lastBurstRef.current = { key: '', at: 0 };
+    }
+  }, [deck.id]);
+
+  const commitDeckUpdate = useCallback(
+    (nextDeck: GeneratedDeck, burstKey?: string) => {
+      const now = Date.now();
+      const isSameBurst =
+        Boolean(burstKey) &&
+        lastBurstRef.current.key === burstKey &&
+        now - lastBurstRef.current.at < 900;
+
+      if (!isSameBurst) {
+        setHistoryPast((prev) => [...prev.slice(-39), deck]);
+        setHistoryFuture([]);
+      }
+      lastBurstRef.current = { key: burstKey || '', at: now };
+      onUpdateDeck(nextDeck);
+    },
+    [deck, onUpdateDeck],
+  );
+
+  const handleUndo = useCallback(() => {
+    setHistoryPast((prev) => {
+      if (prev.length === 0) return prev;
+      const previous = prev[prev.length - 1];
+      setHistoryFuture((f) => [deck, ...f.slice(0, 39)]);
+      onUpdateDeck(previous);
+      return prev.slice(0, -1);
+    });
+  }, [deck, onUpdateDeck]);
+
+  const handleRedo = useCallback(() => {
+    setHistoryFuture((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[0];
+      setHistoryPast((p) => [...p.slice(-39), deck]);
+      onUpdateDeck(next);
+      return prev.slice(1);
+    });
+  }, [deck, onUpdateDeck]);
 
   const safeIndex = Math.min(selectedIndex, Math.max(0, deck.slides.length - 1));
   const currentSlide = deck.slides[safeIndex];
+
+  const missingBilingualCount = useMemo(
+    () => deck.slides.filter((s) => needsBilingualTranslation(s)).length,
+    [deck.slides],
+  );
+
+  const currentLayoutLabel = useMemo(
+    () => LAYOUT_OPTIONS.find((o) => o.value === currentSlide?.layout)?.label || currentSlide?.layout || '',
+    [currentSlide?.layout],
+  );
 
   useEffect(() => {
     onActiveSlideChange?.(safeIndex);
@@ -90,6 +183,7 @@ export default function SlideStudioView({
         qLabel,
         slide.title,
         slide.questionText || '',
+        slide.questionTextHi || '',
         slide.kicker || '',
       ]
         .join(' ')
@@ -123,6 +217,37 @@ export default function SlideStudioView({
         return;
       }
 
+      if (!isEditing && (e.ctrlKey || e.metaKey)) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          handleUndo();
+          return;
+        }
+        if ((key === 'z' && e.shiftKey) || key === 'y') {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+        if (key === 'd') {
+          e.preventDefault();
+          setSelectedIndex((cur) => {
+            const idx = Math.min(cur, Math.max(0, deck.slides.length - 1));
+            const src = deck.slides[idx];
+            if (!src) return cur;
+            const clone: Slide = { ...src, id: `slide-${Date.now()}-dup` };
+            const nextSlides = [
+              ...deck.slides.slice(0, idx + 1),
+              clone,
+              ...deck.slides.slice(idx + 1),
+            ];
+            commitDeckUpdate({ ...deck, slides: nextSlides, updatedAt: new Date().toISOString() });
+            return idx + 1;
+          });
+          return;
+        }
+      }
+
       if (isEditing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'ArrowRight') {
         e.preventDefault();
@@ -130,19 +255,31 @@ export default function SlideStudioView({
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setSelectedIndex((prev) => Math.max(0, prev - 1));
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setSelectedIndex(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setSelectedIndex(Math.max(0, deck.slides.length - 1));
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isPresenting, deck.slides.length]);
+  }, [isPresenting, deck, handleUndo, handleRedo, commitDeckUpdate]);
 
   const updateSlide = (idx: number, patch: Partial<Slide>) => {
     const nextSlides = deck.slides.map((s, i) => (i === idx ? { ...s, ...patch } : s));
-    onUpdateDeck({
-      ...deck,
-      slides: nextSlides,
-      updatedAt: new Date().toISOString(),
-    });
+    const burstKey = patch.layout
+      ? undefined
+      : `slide-${idx}-${Object.keys(patch).sort().join(',')}`;
+    commitDeckUpdate(
+      {
+        ...deck,
+        slides: nextSlides,
+        updatedAt: new Date().toISOString(),
+      },
+      burstKey,
+    );
   };
 
   const createDefaultSlide = (layout: SlideLayout): Slide => {
@@ -484,13 +621,14 @@ export default function SlideStudioView({
       newSlide,
       ...deck.slides.slice(insertAt),
     ];
-    onUpdateDeck({
+    commitDeckUpdate({
       ...deck,
       slides: nextSlides,
       updatedAt: new Date().toISOString(),
     });
     setSelectedIndex(insertAt);
     setShowAddMenu(false);
+    setShowRibbonAddMenu(false);
   };
 
   const duplicateSlide = (idx: number) => {
@@ -524,29 +662,229 @@ export default function SlideStudioView({
       clone,
       ...deck.slides.slice(idx + 1),
     ];
-    onUpdateDeck({ ...deck, slides: nextSlides, updatedAt: new Date().toISOString() });
+    commitDeckUpdate({ ...deck, slides: nextSlides, updatedAt: new Date().toISOString() });
     setSelectedIndex(idx + 1);
   };
 
-  const moveSlide = (idx: number, dir: -1 | 1) => {
-    const target = idx + dir;
-    if (target < 0 || target >= deck.slides.length) return;
+  const reorderSlide = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= deck.slides.length || toIdx >= deck.slides.length) {
+      return;
+    }
     const nextSlides = [...deck.slides];
-    const [moved] = nextSlides.splice(idx, 1);
-    nextSlides.splice(target, 0, moved);
-    onUpdateDeck({ ...deck, slides: nextSlides, updatedAt: new Date().toISOString() });
-    setSelectedIndex(target);
+    const [moved] = nextSlides.splice(fromIdx, 1);
+    nextSlides.splice(toIdx, 0, moved);
+    commitDeckUpdate({ ...deck, slides: nextSlides, updatedAt: new Date().toISOString() });
+    setSelectedIndex(toIdx);
+  };
+
+  const moveSlide = (idx: number, dir: -1 | 1) => {
+    reorderSlide(idx, idx + dir);
   };
 
   const deleteSlide = (idx: number) => {
     if (deck.slides.length <= 1) return;
     const nextSlides = deck.slides.filter((_, i) => i !== idx);
-    onUpdateDeck({ ...deck, slides: nextSlides, updatedAt: new Date().toISOString() });
+    commitDeckUpdate({ ...deck, slides: nextSlides, updatedAt: new Date().toISOString() });
     setSelectedIndex(Math.max(0, Math.min(idx, nextSlides.length - 1)));
   };
 
-  const handleRefineSlide = async () => {
-    if (!currentSlide || !refineInput.trim() || isRefining) return;
+  const handleTranslateBilingual = async (scope: 'current' | 'all') => {
+    if (isTranslating) return;
+    setShowTranslateMenu(false);
+    const targetSlides = scope === 'current' ? [currentSlide] : deck.slides;
+    const hasMcq = targetSlides.some((s) => isMcqSlide(s));
+    if (!hasMcq) {
+      setTranslateNotice({ tone: 'error', text: 'Select an MCQ slide to translate.' });
+      return;
+    }
+    setIsTranslating(true);
+    setTranslateNotice(null);
+    try {
+      const bilingualLayout =
+        currentSlide?.layout === 'mcq-bilingual'
+          ? 'mcq-bilingual'
+          : 'mcq-bilingual-stacked';
+      const resp = await fetch('/api/translate-bilingual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slides: targetSlides,
+          bilingualMcqLayout: bilingualLayout,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not translate slides.');
+      }
+      const updatedMap = new Map<string, Slide>();
+      for (const s of (data.slides || []) as Slide[]) {
+        if (s?.id) updatedMap.set(s.id, s);
+      }
+      const nextSlides = deck.slides.map((s) => updatedMap.get(s.id) || s);
+      commitDeckUpdate({
+        ...deck,
+        slides: nextSlides,
+        updatedAt: new Date().toISOString(),
+      });
+      setTranslateNotice({
+        tone: 'ok',
+        text:
+          data.translatedCount > 0
+            ? `Translated ${data.translatedCount} slide${data.translatedCount === 1 ? '' : 's'} to HI ↔ EN.`
+            : 'All targeted MCQ slides already have Hindi & English.',
+      });
+    } catch (err) {
+      setTranslateNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Translation failed.',
+      });
+    } finally {
+      setIsTranslating(false);
+    }
+  };
+
+  const handleRenumberMcqs = () => {
+    setShowTranslateMenu(false);
+    let qCounter = 0;
+    const nextSlides = deck.slides.map((s) => {
+      if (!isMcqSlide(s)) return s;
+      qCounter += 1;
+      return { ...s, questionNumber: qCounter };
+    });
+    if (qCounter === 0) {
+      setTranslateNotice({ tone: 'error', text: 'No MCQ slides found to renumber.' });
+      return;
+    }
+    commitDeckUpdate({
+      ...deck,
+      slides: nextSlides,
+      updatedAt: new Date().toISOString(),
+    });
+    setTranslateNotice({
+      tone: 'ok',
+      text: `Renumbered ${qCounter} MCQ slide${qCounter === 1 ? '' : 's'} sequentially (Q1–Q${qCounter}).`,
+    });
+  };
+
+  const handleSyncAnswerKey = () => {
+    setShowTranslateMenu(false);
+    const mcqs = deck.slides.filter((s) => isMcqSlide(s) && s.correctAnswer);
+    if (mcqs.length === 0) {
+      setTranslateNotice({
+        tone: 'error',
+        text: 'Add at least one MCQ with a correct answer before syncing the answer key.',
+      });
+      return;
+    }
+    const rows = Array.from({ length: Math.ceil(Math.min(mcqs.length, 48) / 8) }, (_, row) => {
+      const slice = mcqs.slice(row * 8, row * 8 + 8);
+      return slice
+        .map((m, idx) => `Q${m.questionNumber ?? row * 8 + idx + 1}: ${m.correctAnswer}`)
+        .join('  ·  ');
+    });
+    const summarySlideData: Slide = {
+      id: `slide-${Date.now()}-summary`,
+      layout: 'summary',
+      kicker: 'Session Recap',
+      title: 'Answer Key & Summary',
+      subtitle: `${deck.title} · ${mcqs.length} MCQs`,
+      bullets: [`Total answered MCQs: ${mcqs.length}.`, ...rows].slice(0, 7),
+    };
+
+    const existingIdx = deck.slides.findIndex((s) => s.layout === 'summary');
+    let nextSlides: Slide[];
+    let jumpIdx: number;
+    if (existingIdx >= 0) {
+      nextSlides = deck.slides.map((s, i) =>
+        i === existingIdx ? { ...summarySlideData, id: s.id } : s,
+      );
+      jumpIdx = existingIdx;
+    } else {
+      const closingIdx = deck.slides.findIndex((s) => s.layout === 'closing');
+      if (closingIdx >= 0) {
+        nextSlides = [
+          ...deck.slides.slice(0, closingIdx),
+          summarySlideData,
+          ...deck.slides.slice(closingIdx),
+        ];
+        jumpIdx = closingIdx;
+      } else {
+        nextSlides = [...deck.slides, summarySlideData];
+        jumpIdx = nextSlides.length - 1;
+      }
+    }
+
+    commitDeckUpdate({
+      ...deck,
+      slides: nextSlides,
+      updatedAt: new Date().toISOString(),
+    });
+    setSelectedIndex(jumpIdx);
+    setTranslateNotice({
+      tone: 'ok',
+      text: `Synced Answer Key slide with ${mcqs.length} MCQ answers.`,
+    });
+  };
+
+  const handleGenerateAppendSlides = async () => {
+    if (!aiAppendPrompt.trim() || isAiAppending) return;
+    setIsAiAppending(true);
+    setAiAppendError(null);
+    try {
+      const mcqCount = deck.slides.filter((s) => isMcqSlide(s)).length;
+      const resp = await fetch('/api/generate-slides-append', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topicPrompt: aiAppendPrompt.trim(),
+          deckTitle: deck.title,
+          subject: deck.subject,
+          deckType: deck.deckType,
+          count: aiAppendCount,
+          bilingualMcq: aiAppendBilingual,
+          bilingualMcqLayout:
+            currentSlide?.layout === 'mcq-bilingual' ? 'split' : 'stacked',
+          includeAnswers: showAnswers,
+          startQuestionNumber: mcqCount + 1,
+          existingTitles: deck.slides.map((s) => s.title).slice(0, 15),
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not generate slides.');
+      }
+      const generated: Slide[] = Array.isArray(data.slides) ? data.slides : [];
+      if (generated.length === 0) {
+        throw new Error('No slides returned. Try a clearer prompt.');
+      }
+      const insertAt = safeIndex + 1;
+      const nextSlides = [
+        ...deck.slides.slice(0, insertAt),
+        ...generated,
+        ...deck.slides.slice(insertAt),
+      ];
+      commitDeckUpdate({
+        ...deck,
+        slides: nextSlides,
+        updatedAt: new Date().toISOString(),
+      });
+      setSelectedIndex(insertAt);
+      setAiAppendPrompt('');
+      setShowAiAppendModal(false);
+      setTranslateNotice({
+        tone: 'ok',
+        text: `Generated & inserted ${generated.length} AI slide${generated.length === 1 ? '' : 's'} after slide #${safeIndex + 1}.`,
+      });
+    } catch (err) {
+      setAiAppendError(err instanceof Error ? err.message : 'Failed to generate slides.');
+    } finally {
+      setIsAiAppending(false);
+    }
+  };
+
+  const handleRefineSlide = async (overrideInstruction?: string) => {
+    const instructionText = (overrideInstruction ?? refineInput).trim();
+    if (!currentSlide || !instructionText || isRefining) return;
     setIsRefining(true);
     setRefineError(null);
     try {
@@ -555,7 +893,7 @@ export default function SlideStudioView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           slide: currentSlide,
-          instruction: refineInput.trim(),
+          instruction: instructionText,
         }),
       });
       const data = await resp.json();
@@ -563,7 +901,7 @@ export default function SlideStudioView({
         throw new Error(data.error || 'Could not update slide.');
       }
       updateSlide(safeIndex, data.slide);
-      setRefineInput('');
+      if (!overrideInstruction) setRefineInput('');
     } catch (err) {
       setRefineError(err instanceof Error ? err.message : 'Failed to refine slide.');
     } finally {
@@ -614,17 +952,41 @@ export default function SlideStudioView({
   return (
     <>
       <div className="min-h-[calc(100vh-98px)] lg:h-[calc(100vh-61px)] lg:min-h-[640px] flex flex-col bg-[#F6F7F9]">
-        {/* Studio Toolbar */}
-        <div className="shrink-0 px-3 sm:px-5 py-2.5 bg-white border-b border-[#E2E5EB] flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 sm:flex-initial">
+        {/* PowerPoint-style Studio Ribbon */}
+        <div className="shrink-0 px-3 sm:px-5 py-2.5 bg-white border-b border-[#E2E5EB] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 sm:flex-initial">
+            {/* Undo / Redo */}
+            <div className="hidden sm:flex items-center rounded-lg border border-[#E2E5EB] bg-white overflow-hidden shrink-0">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={historyPast.length === 0}
+                title="Undo (Ctrl+Z)"
+                aria-label="Undo"
+                className="p-1.5 text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-35 border-r border-[#ECEFF4]"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={historyFuture.length === 0}
+                title="Redo (Ctrl+Y)"
+                aria-label="Redo"
+                className="p-1.5 text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-35"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
             <input
               type="text"
               value={deck.title}
               onChange={(e) =>
-                onUpdateDeck({ ...deck, title: e.target.value, updatedAt: new Date().toISOString() })
+                commitDeckUpdate({ ...deck, title: e.target.value, updatedAt: new Date().toISOString() })
               }
               aria-label="Deck title"
-              className="font-display text-sm md:text-base font-semibold text-[#111827] bg-transparent border border-transparent hover:border-[#E2E5EB] focus:border-[#1E40AF] focus:outline-none rounded px-1.5 sm:px-2 py-1 truncate w-full sm:w-auto sm:max-w-[260px] lg:max-w-[320px]"
+              className="font-display text-sm md:text-base font-semibold text-[#111827] bg-transparent border border-transparent hover:border-[#E2E5EB] focus:border-[#1E40AF] focus:outline-none rounded px-1.5 sm:px-2 py-1 truncate w-full sm:w-auto sm:max-w-[220px] lg:max-w-[270px]"
             />
             <span className="hidden xl:inline text-xs text-[#64748B] whitespace-nowrap tabular-nums">
               {deck.slides.length} slides · {deck.brandKit.palette.name}
@@ -632,6 +994,130 @@ export default function SlideStudioView({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 w-full sm:w-auto justify-between sm:justify-end">
+            {/* Ribbon AI Generate Slides button */}
+            <button
+              type="button"
+              onClick={() => {
+                setAiAppendBilingual(
+                  deck.slides.some(
+                    (s) => s.layout === 'mcq-bilingual' || s.layout === 'mcq-bilingual-stacked',
+                  ),
+                );
+                setShowAiAppendModal(true);
+                setShowRibbonAddMenu(false);
+                setShowTranslateMenu(false);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-[#1E40AF]/30 bg-[#EEF2FF] text-[#1E40AF] hover:bg-[#E0E7FF] whitespace-nowrap shrink-0"
+              title="Generate & insert new AI slides into this deck"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">AI Slides</span>
+            </button>
+
+            {/* Ribbon New Slide dropdown */}
+            <div className="relative hidden md:block">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowRibbonAddMenu((v) => !v);
+                  setShowTranslateMenu(false);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[#E2E5EB] bg-white text-[#111827] hover:bg-[#F8FAFC] whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5 text-[#1E40AF]" />
+                <span>New slide</span>
+                <ChevronDown className="h-3 w-3 text-[#64748B]" />
+              </button>
+              {showRibbonAddMenu && (
+                <div className="absolute left-0 top-9 z-30 w-60 max-h-72 overflow-y-auto bg-white border border-[#E2E5EB] rounded-lg shadow-lg py-1">
+                  {LAYOUT_OPTIONS.map((opt) => (
+                    <button
+                      key={`rib-${opt.value}`}
+                      type="button"
+                      onClick={() => addSlide(opt.value)}
+                      className="w-full text-left px-3 py-1.5 text-xs text-[#334155] hover:bg-[#F1F5F9]"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* One-click Bilingual HI <-> EN Auto-Translate & MCQ Deck Tools */}
+            <div className="relative">
+              <button
+                type="button"
+                disabled={isTranslating}
+                onClick={() => {
+                  setShowTranslateMenu((v) => !v);
+                  setShowRibbonAddMenu(false);
+                }}
+                title="Bilingual HI ↔ EN translation & MCQ deck tools"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                  missingBilingualCount > 0
+                    ? 'border-[#1E40AF]/40 bg-[#EEF2FF] text-[#1E40AF] hover:bg-[#E0E7FF]'
+                    : 'border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC]'
+                }`}
+              >
+                {isTranslating ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Languages className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">HI ↔ EN</span>
+                {missingBilingualCount > 0 && !isTranslating && (
+                  <span className="rounded-full bg-[#1E40AF] text-white text-[10px] font-bold px-1.5 py-0 leading-4 tabular-nums">
+                    {missingBilingualCount}
+                  </span>
+                )}
+              </button>
+              {showTranslateMenu && (
+                <div className="absolute right-0 top-9 z-30 w-60 bg-white border border-[#E2E5EB] rounded-lg shadow-lg py-1">
+                  <button
+                    type="button"
+                    onClick={() => handleTranslateBilingual('current')}
+                    className="w-full text-left px-3 py-2 text-xs text-[#111827] hover:bg-[#F1F5F9]"
+                  >
+                    <div className="font-semibold">Translate this slide</div>
+                    <div className="text-[10px] text-[#64748B]">Fill missing HI or EN on slide #{safeIndex + 1}</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTranslateBilingual('all')}
+                    className="w-full text-left px-3 py-2 text-xs text-[#111827] hover:bg-[#F1F5F9] border-t border-[#ECEFF4]"
+                  >
+                    <div className="font-semibold">
+                      Translate all MCQs{missingBilingualCount > 0 ? ` (${missingBilingualCount})` : ''}
+                    </div>
+                    <div className="text-[10px] text-[#64748B]">Repair entire deck into real HI ↔ EN</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRenumberMcqs}
+                    className="w-full text-left px-3 py-2 text-xs text-[#111827] hover:bg-[#F1F5F9] border-t border-[#ECEFF4] flex items-start gap-2"
+                  >
+                    <ListOrdered className="h-3.5 w-3.5 text-[#1E40AF] mt-0.5 shrink-0" />
+                    <div>
+                      <div className="font-semibold">Renumber Q# (1–N)</div>
+                      <div className="text-[10px] text-[#64748B]">Fix question sequence after reordering</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSyncAnswerKey}
+                    className="w-full text-left px-3 py-2 text-xs text-[#111827] hover:bg-[#F1F5F9] border-t border-[#ECEFF4] flex items-start gap-2"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-[#1E40AF] mt-0.5 shrink-0" />
+                    <div>
+                      <div className="font-semibold">Sync Answer Key Slide</div>
+                      <div className="text-[10px] text-[#64748B]">Update summary key from current MCQs</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+
             {/* Global text size control — visible on mobile, tablet & desktop */}
             <div
               className="flex items-center rounded-lg border border-[#E2E5EB] bg-white overflow-hidden"
@@ -643,7 +1129,7 @@ export default function SlideStudioView({
                 onClick={() => {
                   const cur = normalizeFontScale(deck.brandKit.fontScale);
                   const next = Math.max(MIN_FONT_SCALE, Math.round((cur - 0.05) * 100) / 100);
-                  onUpdateDeck({
+                  commitDeckUpdate({
                     ...deck,
                     brandKit: { ...deck.brandKit, fontScale: next },
                     updatedAt: new Date().toISOString(),
@@ -657,7 +1143,7 @@ export default function SlideStudioView({
                 type="button"
                 title="Reset to default classroom size (110%)"
                 onClick={() =>
-                  onUpdateDeck({
+                  commitDeckUpdate({
                     ...deck,
                     brandKit: { ...deck.brandKit, fontScale: DEFAULT_FONT_SCALE },
                     updatedAt: new Date().toISOString(),
@@ -673,7 +1159,7 @@ export default function SlideStudioView({
                 onClick={() => {
                   const cur = normalizeFontScale(deck.brandKit.fontScale);
                   const next = Math.min(MAX_FONT_SCALE, Math.round((cur + 0.05) * 100) / 100);
-                  onUpdateDeck({
+                  commitDeckUpdate({
                     ...deck,
                     brandKit: { ...deck.brandKit, fontScale: next },
                     updatedAt: new Date().toISOString(),
@@ -717,6 +1203,26 @@ export default function SlideStudioView({
             </div>
           </div>
         </div>
+
+        {translateNotice && (
+          <div
+            className={`shrink-0 px-4 py-1.5 text-xs flex items-center justify-between border-b ${
+              translateNotice.tone === 'ok'
+                ? 'bg-[#EEF2FF] text-[#1E3A8A] border-[#C7D2FE]'
+                : 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]'
+            }`}
+          >
+            <span>{translateNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setTranslateNotice(null)}
+              aria-label="Dismiss notice"
+              className="opacity-70 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Mobile & Tablet Workspace Switcher (<lg) */}
         <div
@@ -822,18 +1328,53 @@ export default function SlideStudioView({
               ) : (
                 indexedSlides.map(({ slide, idx }) => {
                   const active = idx === safeIndex;
+                  const isDragTarget = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
+                  const isDragging = dragIndex === idx;
+                  const needsBi = needsBilingualTranslation(slide);
                   return (
                     <button
                       key={slide.id}
                       type="button"
+                      draggable={!slideQuery.trim()}
+                      onDragStart={(e) => {
+                        setDragIndex(idx);
+                        e.dataTransfer.effectAllowed = 'move';
+                        try {
+                          e.dataTransfer.setData('text/plain', String(idx));
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      onDragOver={(e) => {
+                        if (dragIndex === null) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverIndex !== idx) setDragOverIndex(idx);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (dragIndex !== null && dragIndex !== idx) {
+                          reorderSlide(dragIndex, idx);
+                        }
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
                       onClick={() => {
                         setSelectedIndex(idx);
                         setMobileTab('stage');
                       }}
-                      className={`w-full shrink-0 text-left rounded-lg border overflow-hidden bg-white transition-all ${
-                        active
-                          ? 'border-[#1E40AF] ring-2 ring-[#1E40AF]/20 shadow-xs'
-                          : 'border-[#E2E5EB] hover:border-[#CBD5E1]'
+                      className={`relative w-full shrink-0 text-left rounded-lg border overflow-hidden bg-white transition-all ${
+                        isDragging ? 'opacity-45' : ''
+                      } ${
+                        isDragTarget
+                          ? 'border-t-2 border-t-[#1E40AF] ring-2 ring-[#1E40AF]/25'
+                          : active
+                            ? 'border-[#1E40AF] ring-2 ring-[#1E40AF]/20 shadow-xs'
+                            : 'border-[#E2E5EB] hover:border-[#CBD5E1]'
                       }`}
                     >
                       <div className="relative w-full aspect-[16/9] shrink-0 overflow-hidden bg-[#F8FAFC]">
@@ -847,6 +1388,12 @@ export default function SlideStudioView({
                             compact
                           />
                         </div>
+                        {needsBi && (
+                          <span
+                            title="Missing Hindi or English translation"
+                            className="absolute top-1 right-1 h-2 w-2 rounded-full bg-[#D97706] ring-1 ring-white"
+                          />
+                        )}
                       </div>
                       <div className="px-2 py-1.5 bg-white border-t border-[#ECEFF4] flex items-center justify-between gap-1 text-[10px] text-[#525B6C]">
                         <span className="truncate font-medium">
@@ -861,130 +1408,228 @@ export default function SlideStudioView({
             </div>
           </aside>
 
-          {/* Center Stage: Live 16:9 Digital Board Preview */}
+          {/* Center Stage: Live 16:9 Editable PowerPoint Canvas */}
           <main
             className={`${
               mobileTab === 'stage' ? 'flex' : 'hidden'
-            } lg:flex lg:col-span-7 flex-col items-center justify-start lg:justify-center p-3 sm:p-5 md:p-8 lg:overflow-y-auto lg:min-h-0`}
+            } lg:flex lg:col-span-7 flex-col lg:min-h-0`}
           >
-            <div className="w-full max-w-[920px]">
-              <div className="rounded-xl overflow-hidden shadow-lg border border-black/10 bg-white">
-                <ResponsiveSlideFrame
-                  slide={currentSlide}
-                  slideNumber={safeIndex + 1}
-                  totalSlides={deck.slides.length}
-                  brandKit={deck.brandKit}
-                  showAnswer={showAnswers}
-                />
-              </div>
+            <div className="flex-1 flex flex-col items-center justify-start lg:justify-center p-3 sm:p-5 md:p-7 overflow-auto min-h-0">
+              <div
+                className="w-full transition-all duration-150"
+                style={{ maxWidth: `${Math.round((920 * canvasZoom) / 100)}px` }}
+              >
+                <div className="rounded-xl overflow-hidden shadow-lg border border-black/10 bg-white">
+                  <ResponsiveSlideFrame
+                    slide={currentSlide}
+                    slideNumber={safeIndex + 1}
+                    totalSlides={deck.slides.length}
+                    brandKit={deck.brandKit}
+                    showAnswer={showAnswers}
+                    editable={!isPresenting}
+                    onUpdateSlide={(patch) => updateSlide(safeIndex, patch)}
+                  />
+                </div>
 
-              {/* Stage Navigation & Slide Controls */}
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedIndex((i) => Math.max(0, i - 1))}
-                    disabled={safeIndex === 0}
-                    className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
-                    aria-label="Previous slide"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
-                  <span className="px-2.5 text-xs font-mono tabular-nums text-[#334155]">
-                    {safeIndex + 1} / {deck.slides.length}
+                {/* Stage Navigation & Quick Actions */}
+                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIndex((i) => Math.max(0, i - 1))}
+                      disabled={safeIndex === 0}
+                      className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
+                      aria-label="Previous slide"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                    <span className="px-2.5 text-xs font-mono tabular-nums text-[#334155]">
+                      {safeIndex + 1} / {deck.slides.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIndex((i) => Math.min(deck.slides.length - 1, i + 1))}
+                      disabled={safeIndex === deck.slides.length - 1}
+                      className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
+                      aria-label="Next slide"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                    <span className="hidden sm:inline ml-2 text-[11px] text-[#64748B]">
+                      Click any text on the slide to edit directly
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => moveSlide(safeIndex, -1)}
+                      disabled={safeIndex === 0}
+                      className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
+                      title="Move slide earlier"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveSlide(safeIndex, 1)}
+                      disabled={safeIndex === deck.slides.length - 1}
+                      className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
+                      title="Move slide later"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => duplicateSlide(safeIndex)}
+                      className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC]"
+                      title="Duplicate slide"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteSlide(safeIndex)}
+                      disabled={deck.slides.length <= 1}
+                      className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#64748B] hover:text-[#DC2626] disabled:opacity-40"
+                      title="Delete slide"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Compact Horizontal Slide Strip for Mobile & Tablet */}
+                <div className="mt-4 lg:hidden flex gap-2 overflow-x-auto pb-2 snap-x">
+                  {deck.slides.map((s, idx) => {
+                    const active = idx === safeIndex;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => setSelectedIndex(idx)}
+                        className={`snap-start shrink-0 w-28 sm:w-32 rounded-lg border overflow-hidden text-left bg-white transition-all ${
+                          active
+                            ? 'border-[#1E40AF] ring-2 ring-[#1E40AF]/25'
+                            : 'border-[#E2E5EB]'
+                        }`}
+                      >
+                        <div className="relative w-full aspect-[16/9] shrink-0 overflow-hidden bg-[#F8FAFC]">
+                          <div className="absolute inset-0">
+                            <SlideCanvas
+                              slide={s}
+                              slideNumber={idx + 1}
+                              totalSlides={deck.slides.length}
+                              brandKit={deck.brandKit}
+                              showAnswer={showAnswers}
+                              compact
+                            />
+                          </div>
+                        </div>
+                        <div className="px-1.5 py-1 border-t border-[#ECEFF4] text-[10px] truncate text-[#525B6C]">
+                          <span className="font-mono mr-1 text-[#94A3B8]">{idx + 1}.</span>
+                          {s.title}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onOpenExport}
+                  className="mt-3 w-full md:hidden inline-flex items-center justify-center px-4 py-2.5 text-xs font-semibold rounded-xl bg-[#1E40AF] text-white hover:bg-[#1E3A8A]"
+                >
+                  Download PPTX / PDF (140×78 cm)
+                </button>
+              </div>
+            </div>
+
+            {/* Collapsible Speaker Notes Drawer (PowerPoint-style) */}
+            {showNotesDrawer && (
+              <div className="shrink-0 bg-white border-t border-[#E2E5EB] px-4 py-2.5">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[11px] font-semibold text-[#525B6C]">
+                    Speaker Notes — Slide {safeIndex + 1}
                   </span>
                   <button
                     type="button"
-                    onClick={() => setSelectedIndex((i) => Math.min(deck.slides.length - 1, i + 1))}
-                    disabled={safeIndex === deck.slides.length - 1}
-                    className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
-                    aria-label="Next slide"
+                    onClick={() => setShowNotesDrawer(false)}
+                    className="text-[11px] text-[#64748B] hover:text-[#111827]"
                   >
-                    <ChevronRight className="h-4 w-4" />
+                    Hide
                   </button>
                 </div>
+                <textarea
+                  rows={2}
+                  value={currentSlide.speakerNotes || ''}
+                  onChange={(e) => updateSlide(safeIndex, { speakerNotes: e.target.value })}
+                  placeholder="Click to add speaker notes…"
+                  className="w-full rounded-md border border-[#E2E5EB] bg-[#F8FAFC] focus:bg-white px-2.5 py-1.5 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF] resize-none"
+                />
+              </div>
+            )}
 
-                <div className="flex items-center gap-1.5">
+            {/* PowerPoint Bottom Status Bar */}
+            <div className="hidden lg:flex shrink-0 items-center justify-between px-4 py-1.5 bg-white border-t border-[#E2E5EB] text-[11px] text-[#525B6C]">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="font-medium tabular-nums whitespace-nowrap">
+                  Slide {safeIndex + 1} of {deck.slides.length}
+                </span>
+                <span className="text-[#CBD5E1]">|</span>
+                <span className="truncate">{currentLayoutLabel}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowNotesDrawer((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded transition-colors ${
+                    showNotesDrawer
+                      ? 'bg-[#EEF2FF] text-[#1E40AF] font-semibold'
+                      : 'hover:bg-[#F1F5F9] text-[#525B6C]'
+                  }`}
+                >
+                  <StickyNote className="h-3 w-3" />
+                  Notes
+                </button>
+                <span className="text-[#CBD5E1]">|</span>
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() => moveSlide(safeIndex, -1)}
-                    disabled={safeIndex === 0}
-                    className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
-                    title="Move slide earlier"
+                    onClick={() => setCanvasZoom((z) => Math.max(55, z - 10))}
+                    aria-label="Zoom out"
+                    className="p-0.5 rounded hover:bg-[#F1F5F9]"
                   >
-                    <ArrowUp className="h-3.5 w-3.5" />
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <input
+                    type="range"
+                    min={55}
+                    max={150}
+                    step={5}
+                    value={canvasZoom}
+                    onChange={(e) => setCanvasZoom(Number(e.target.value))}
+                    aria-label="Canvas zoom"
+                    className="w-20 accent-[#1E40AF]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setCanvasZoom((z) => Math.min(150, z + 10))}
+                    aria-label="Zoom in"
+                    className="p-0.5 rounded hover:bg-[#F1F5F9]"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => moveSlide(safeIndex, 1)}
-                    disabled={safeIndex === deck.slides.length - 1}
-                    className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
-                    title="Move slide later"
+                    onClick={() => setCanvasZoom(100)}
+                    title="Fit slide to view"
+                    className="px-1.5 py-0.5 rounded hover:bg-[#F1F5F9] font-mono tabular-nums min-w-[38px] text-center"
                   >
-                    <ArrowDown className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => duplicateSlide(safeIndex)}
-                    className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC]"
-                    title="Duplicate slide"
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => deleteSlide(safeIndex)}
-                    disabled={deck.slides.length <= 1}
-                    className="p-2 rounded-lg border border-[#E2E5EB] bg-white text-[#64748B] hover:text-[#DC2626] disabled:opacity-40"
-                    title="Delete slide"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    {canvasZoom}%
                   </button>
                 </div>
               </div>
-              {/* Compact Horizontal Slide Strip for Mobile & Tablet */}
-              <div className="mt-4 lg:hidden flex gap-2 overflow-x-auto pb-2 snap-x">
-                {deck.slides.map((s, idx) => {
-                  const active = idx === safeIndex;
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => setSelectedIndex(idx)}
-                      className={`snap-start shrink-0 w-28 sm:w-32 rounded-lg border overflow-hidden text-left bg-white transition-all ${
-                        active
-                          ? 'border-[#1E40AF] ring-2 ring-[#1E40AF]/25'
-                          : 'border-[#E2E5EB]'
-                      }`}
-                    >
-                      <div className="relative w-full aspect-[16/9] shrink-0 overflow-hidden bg-[#F8FAFC]">
-                        <div className="absolute inset-0">
-                          <SlideCanvas
-                            slide={s}
-                            slideNumber={idx + 1}
-                            totalSlides={deck.slides.length}
-                            brandKit={deck.brandKit}
-                            showAnswer={showAnswers}
-                            compact
-                          />
-                        </div>
-                      </div>
-                      <div className="px-1.5 py-1 border-t border-[#ECEFF4] text-[10px] truncate text-[#525B6C]">
-                        <span className="font-mono mr-1 text-[#94A3B8]">{idx + 1}.</span>
-                        {s.title}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                type="button"
-                onClick={onOpenExport}
-                className="mt-3 w-full md:hidden inline-flex items-center justify-center px-4 py-2.5 text-xs font-semibold rounded-xl bg-[#1E40AF] text-white hover:bg-[#1E3A8A]"
-              >
-                Download PPTX / PDF (140×78 cm)
-              </button>
             </div>
           </main>
 
@@ -1172,6 +1817,20 @@ export default function SlideStudioView({
                       </select>
                     </div>
                   </div>
+
+                  <button
+                    type="button"
+                    disabled={isTranslating}
+                    onClick={() => handleTranslateBilingual('current')}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1E40AF]/30 bg-[#EEF2FF] text-[#1E40AF] text-[11px] font-semibold hover:bg-[#E0E7FF] disabled:opacity-60"
+                  >
+                    {isTranslating ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Languages className="h-3.5 w-3.5" />
+                    )}
+                    Auto-translate HI ↔ EN on this slide
+                  </button>
 
                   <div className="p-2.5 rounded-lg border border-[#E2E5EB] bg-[#F8FAFC] space-y-2">
                     <div className="text-[11px] font-semibold text-[#1E40AF]">
@@ -2052,11 +2711,34 @@ export default function SlideStudioView({
                 />
               </div>
 
-              {/* Quick Rewrite Bar */}
+              {/* Quick Rewrite Bar + One-Click Smart Transforms */}
               <div className="pt-4 border-t border-[#ECEFF4]">
                 <label className="block font-semibold text-[#111827] mb-1.5">
-                  Rewrite this slide
+                  Rewrite or transform this slide
                 </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {(
+                    [
+                      { label: 'Table', cmd: 'Convert this slide into a structured comparison table layout.' },
+                      { label: 'Chart', cmd: 'Convert the key quantities or weightage on this slide into a chart visual.' },
+                      { label: 'Compare', cmd: 'Restructure this slide into a crisp side-by-side comparison layout.' },
+                      { label: 'Timeline', cmd: 'Turn this content into a chronological timeline layout.' },
+                      { label: 'Flow', cmd: 'Turn this concept into a step-by-step process-flow diagram.' },
+                      { label: 'As MCQ', cmd: 'Turn this concept into a board/competitive exam MCQ with 4 options A-D and answer.' },
+                      { label: 'Simplify', cmd: 'Make text shorter, clearer, and easier to read on a classroom digital board.' },
+                    ] as const
+                  ).map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      disabled={isRefining}
+                      onClick={() => handleRefineSlide(preset.cmd)}
+                      className="px-2 py-1 rounded border border-[#E2E5EB] bg-[#F8FAFC] hover:border-[#1E40AF]/40 hover:bg-[#EEF2FF] text-[10px] font-medium text-[#334155] hover:text-[#1E40AF] transition-colors disabled:opacity-45"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
                 <div className="flex gap-2">
                   <input
                     type="text"
@@ -2065,12 +2747,12 @@ export default function SlideStudioView({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') handleRefineSlide();
                     }}
-                    placeholder="e.g. Simplify wording or add hint"
+                    placeholder="e.g. Add solved numerical or hint"
                     className="flex-1 min-w-0 rounded-lg border border-[#D4DAE3] px-2.5 py-2 text-xs focus:outline-none focus:border-[#1E40AF]"
                   />
                   <button
                     type="button"
-                    onClick={handleRefineSlide}
+                    onClick={() => handleRefineSlide()}
                     disabled={isRefining || !refineInput.trim()}
                     className="px-3 py-2 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] disabled:opacity-45 shrink-0"
                   >
@@ -2083,6 +2765,110 @@ export default function SlideStudioView({
           </aside>
         </div>
       </div>
+
+      {/* Contextual AI Slide Generator Modal */}
+      {showAiAppendModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => !isAiAppending && setShowAiAppendModal(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white border border-[#E2E5EB] rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[#ECEFF4] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-[#1E40AF]" />
+                <h3 className="font-display text-base font-semibold text-[#111827]">
+                  Generate AI Slides
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isAiAppending}
+                onClick={() => setShowAiAppendModal(false)}
+                className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F1F5F9]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-[#525B6C]">
+                New slides will be generated to match this deck ({deck.title}) and inserted right
+                after Slide #{safeIndex + 1}.
+              </p>
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1">
+                  What slides should be added?
+                </label>
+                <textarea
+                  rows={3}
+                  value={aiAppendPrompt}
+                  onChange={(e) => setAiAppendPrompt(e.target.value)}
+                  placeholder="e.g. Add 3 PYQ MCQs on Gauss's Law with solutions, or create a formula table and solved numerical."
+                  className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF]"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="flex items-center gap-2 text-xs text-[#334155]">
+                  <span>Slides to add:</span>
+                  <select
+                    value={aiAppendCount}
+                    onChange={(e) => setAiAppendCount(Number(e.target.value))}
+                    className="rounded-md border border-[#D4DAE3] bg-white px-2 py-1 text-xs font-medium tabular-nums"
+                  >
+                    {[1, 2, 3, 5, 8, 10].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-2 text-xs text-[#1E40AF] font-medium cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={aiAppendBilingual}
+                    onChange={(e) => setAiAppendBilingual(e.target.checked)}
+                    className="rounded border-[#CBD5E1] text-[#1E40AF]"
+                  />
+                  Bilingual MCQs (HI ↔ EN)
+                </label>
+              </div>
+              {aiAppendError && (
+                <p className="text-xs text-[#DC2626]">{aiAppendError}</p>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isAiAppending}
+                  onClick={() => setShowAiAppendModal(false)}
+                  className="px-3.5 py-2 rounded-lg border border-[#E2E5EB] text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isAiAppending || !aiAppendPrompt.trim()}
+                  onClick={handleGenerateAppendSlides}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1E40AF] text-white text-xs font-semibold hover:bg-[#1E3A8A] disabled:opacity-50"
+                >
+                  {isAiAppending ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Generating…
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Generate &amp; Insert
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Fullscreen Digital Board Presentation Mode */}
       {isPresenting && (

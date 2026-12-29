@@ -138,8 +138,8 @@ export default function HomeView({
       PRESET_THEMES.find((p) => p.id === 'crisp-editorial-light') ?? PRESET_THEMES[2];
     return {
       ...brandKit,
-      instituteName: brandKit.instituteName || 'Board Deck Academy',
-      classLabel: brandKit.classLabel || 'Digital Classroom · Bilingual',
+      instituteName: brandKit.instituteName || 'Kalpvriksha Tutorials',
+      classLabel: brandKit.classLabel,
       footerText: `${SITE_BRAND.appName} · ${SITE_BRAND.appDisplayUrl}`,
       palette: previewThemeMode === 'dark' ? darkPalette : lightPalette,
       fontScale: 1.05,

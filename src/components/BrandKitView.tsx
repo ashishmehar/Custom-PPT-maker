@@ -279,8 +279,9 @@ export default function BrandKitView({
               <input
                 type="text"
                 value={brandKit.instituteName}
+                placeholder="Kalpvriksha Tutorials"
                 onChange={(e) => onChangeBrandKit({ ...brandKit, instituteName: e.target.value })}
-                className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF]"
+                className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1E40AF]"
               />
             </div>
 
@@ -290,8 +291,9 @@ export default function BrandKitView({
                 <input
                   type="text"
                   value={brandKit.classLabel}
+                  placeholder="Optional"
                   onChange={(e) => onChangeBrandKit({ ...brandKit, classLabel: e.target.value })}
-                  className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF]"
+                  className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1E40AF]"
                 />
               </div>
               <div>
@@ -299,8 +301,9 @@ export default function BrandKitView({
                 <input
                   type="text"
                   value={brandKit.subject}
+                  placeholder="Optional"
                   onChange={(e) => onChangeBrandKit({ ...brandKit, subject: e.target.value })}
-                  className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF]"
+                  className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1E40AF]"
                 />
               </div>
             </div>
@@ -310,8 +313,9 @@ export default function BrandKitView({
               <input
                 type="text"
                 value={brandKit.instructorName}
+                placeholder="Optional"
                 onChange={(e) => onChangeBrandKit({ ...brandKit, instructorName: e.target.value })}
-                className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF]"
+                className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1E40AF]"
               />
             </div>
 
@@ -320,8 +324,9 @@ export default function BrandKitView({
               <input
                 type="text"
                 value={brandKit.footerText}
+                placeholder="Optional (defaults to institute name)"
                 onChange={(e) => onChangeBrandKit({ ...brandKit, footerText: e.target.value })}
-                className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF]"
+                className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1E40AF]"
               />
             </div>
           </section>
@@ -552,7 +557,7 @@ export default function BrandKitView({
                           {kit.instituteName}
                         </div>
                         <div className="text-[11px] text-[#64748B] truncate">
-                          {kit.classLabel} · {kit.palette.name}
+                          {[kit.classLabel, kit.palette.name].filter(Boolean).join(' · ')}
                         </div>
                       </div>
                     </div>

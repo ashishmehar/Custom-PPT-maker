@@ -3,6 +3,7 @@ import {
   Code2,
   FileDown,
   FileText,
+  FolderDown,
   Image as ImageIcon,
   Loader2,
   Presentation,
@@ -104,6 +105,16 @@ export default function ExportModal({
   const handlePython = () => {
     downloadTextFile('build_deck.py', generatePythonPptx(deck));
     markDone('python');
+  };
+
+  const handleProjectBackup = () => {
+    const slug = (deck.title || 'boarddeck-project')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48);
+    downloadTextFile(`${slug || 'boarddeck-project'}.boarddeck.json`, JSON.stringify(deck, null, 2));
+    markDone('json');
   };
 
   return (
@@ -303,6 +314,25 @@ export default function ExportModal({
                 {doneFormat === 'latex' && <Check className="h-3.5 w-3.5 text-[#15803D]" />}
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={handleProjectBackup}
+              className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] hover:bg-white text-left transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FolderDown className="h-4 w-4 text-[#525B6C] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#111827]">
+                    Editable Project File (.boarddeck.json)
+                  </div>
+                  <div className="text-[11px] text-[#64748B] truncate">
+                    Save full slides &amp; brand kit to re-import anytime
+                  </div>
+                </div>
+              </div>
+              {doneFormat === 'json' && <Check className="h-3.5 w-3.5 text-[#15803D] shrink-0" />}
+            </button>
           </div>
 
           {exportError && (

@@ -9,6 +9,8 @@ interface ResponsiveSlideFrameProps {
   brandKit: BrandKit;
   showAnswer?: boolean;
   className?: string;
+  editable?: boolean;
+  onUpdateSlide?: (patch: Partial<Slide>) => void;
 }
 
 const LOGICAL_WIDTH = 920;
@@ -26,6 +28,8 @@ export default function ResponsiveSlideFrame({
   brandKit,
   showAnswer = true,
   className = '',
+  editable = false,
+  onUpdateSlide,
 }: ResponsiveSlideFrameProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -70,6 +74,8 @@ export default function ResponsiveSlideFrame({
           totalSlides={totalSlides}
           brandKit={brandKit}
           showAnswer={showAnswer}
+          editable={editable}
+          onUpdateSlide={onUpdateSlide}
         />
       </div>
     </div>

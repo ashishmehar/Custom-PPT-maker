@@ -169,14 +169,18 @@ export const DECK_TYPE_OPTIONS: Array<{
   },
 ];
 
+export const DEFAULT_KALPVRIKSHA_LOGO_DATA_URL =
+  'data:image/png;base64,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';
+
 export const DEFAULT_BRAND_KIT: BrandKit = {
   id: 'default-academy',
-  instituteName: 'Horizon Science Academy',
-  tagline: 'Concept-first digital classroom series',
-  classLabel: 'Class 12 · JEE & Board Batch',
-  subject: 'Physics',
-  instructorName: 'Faculty Desk',
-  footerText: 'Horizon Science Academy · Digital Classroom Notes',
+  instituteName: 'Kalpvriksha Tutorials',
+  logoDataUrl: DEFAULT_KALPVRIKSHA_LOGO_DATA_URL,
+  tagline: '',
+  classLabel: '',
+  subject: '',
+  instructorName: '',
+  footerText: '',
   palette: PRESET_THEMES[0],
 };
 
@@ -185,7 +189,7 @@ export const SAMPLE_DECK: GeneratedDeck = {
   title: 'Ray Optics & Spherical Mirrors',
   subtitle: 'Mirror formula, magnification rules, and high-yield practice MCQs',
   subject: 'Physics',
-  classLabel: 'Class 12 · JEE & Board Batch',
+  classLabel: '',
   deckType: 'hybrid',
   compilerTarget: 'pptx',
   sourcePrompt:
