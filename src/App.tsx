@@ -332,7 +332,41 @@ export default function App() {
       });
 
       if (!response.ok || !response.body) {
-        throw new Error('Could not start slide generation stream.');
+        let detail = '';
+        try {
+          const text = await response.text();
+          if (text) {
+            try {
+              const parsed = JSON.parse(text) as { error?: string; message?: string };
+              detail = parsed.error || parsed.message || '';
+            } catch {
+              detail = '';
+            }
+          }
+        } catch {
+          detail = '';
+        }
+        if (detail) {
+          throw new Error(detail);
+        }
+        if (response.status === 404) {
+          throw new Error(
+            'Slide generation API endpoint was not found (HTTP 404). Redeploy the project with the latest api/index.ts and vercel.json files.',
+          );
+        }
+        if (response.status === 413) {
+          throw new Error(
+            'Uploaded files exceed the serverless request size limit (HTTP 413). Upload fewer or smaller pages per batch.',
+          );
+        }
+        if (response.status === 504) {
+          throw new Error(
+            'The server timed out while starting slide generation (HTTP 504). Try fewer pages at a time.',
+          );
+        }
+        throw new Error(
+          `Could not start slide generation stream (HTTP ${response.status}). Please verify GEMINI_API_KEY and redeploy.`,
+        );
       }
 
       const reader = response.body.getReader();
