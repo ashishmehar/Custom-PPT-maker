@@ -377,6 +377,50 @@ const SINGLE_SLIDE_SCHEMA = {
   required: ['layout', 'title'],
 };
 
+const EXTRACTION_INVENTORY_SCHEMA = {
+  type: 'object',
+  properties: {
+    detectedTitle: { type: 'string' },
+    detectedLanguage: { type: 'string' },
+    structureType: {
+      type: 'string',
+      enum: ['mindmap', 'table', 'flowchart', 'comparison', 'timeline', 'chart', 'formula', 'mcq', 'notes'],
+    },
+    summary: { type: 'string' },
+    rawSections: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          heading: { type: 'string' },
+          sectionType: { type: 'string' },
+          points: { type: 'array', items: { type: 'string' } },
+          tableHeaders: { type: 'array', items: { type: 'string' } },
+          tableRows: {
+            type: 'array',
+            items: { type: 'array', items: { type: 'string' } },
+          },
+          branches: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                detail: { type: 'string' },
+                children: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['title'],
+            },
+          },
+          formulas: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['heading', 'points'],
+      },
+    },
+  },
+  required: ['detectedTitle', 'structureType', 'rawSections'],
+};
+
 const TRANSLATE_BATCH_SCHEMA = {
   type: 'object',
   properties: {
@@ -888,6 +932,11 @@ function normalizeSlide(
     stats: stats && stats.length > 0 ? stats : undefined,
     flowSteps: flowSteps && flowSteps.length > 0 ? flowSteps : undefined,
     mindmapData,
+    fitToSlide: typeof raw.fitToSlide === 'boolean' ? raw.fitToSlide : undefined,
+    slideFontScale:
+      typeof raw.slideFontScale === 'number' && Number.isFinite(raw.slideFontScale)
+        ? Math.max(0.68, Math.min(1.3, raw.slideFontScale))
+        : undefined,
   };
 }
 
@@ -1202,6 +1251,119 @@ function paginateOverflowSlidesServer(
     out.push(...paginateSingleSlideServer(s));
   }
   return out;
+}
+
+function applyFitModeIfDense(
+  slides: Array<ReturnType<typeof normalizeSlide>>,
+): Array<ReturnType<typeof normalizeSlide>> {
+  return slides.map((s) => {
+    const bullets = s.bullets || [];
+    const totalBulletChars = bullets.reduce((acc, b) => acc + (b?.length || 0), 0);
+    const tableRowCount = (s.tableRows || []).length;
+    const flowCount = (s.flowSteps || []).length;
+    const branchCount = (s.mindmapData?.branches || []).length;
+    const totalChildCount = (s.mindmapData?.branches || []).reduce(
+      (acc, b) => acc + (b.children?.length || 0),
+      0,
+    );
+    const cardCount = (s.cards || []).length;
+    const timelineCount = (s.timelineItems || []).length;
+    const compCount = Math.max(
+      s.comparisonLeft?.items.length || 0,
+      s.comparisonRight?.items.length || 0,
+    );
+    const stepCount = (s.steps || []).length;
+
+    const isExtreme =
+      bullets.length >= 8 ||
+      totalBulletChars > 600 ||
+      tableRowCount >= 10 ||
+      branchCount >= 7 ||
+      totalChildCount >= 16 ||
+      flowCount >= 6 ||
+      cardCount >= 6 ||
+      timelineCount >= 7 ||
+      compCount >= 7 ||
+      stepCount >= 5;
+
+    const isDense =
+      isExtreme ||
+      bullets.length > 5 ||
+      totalBulletChars > 360 ||
+      tableRowCount > 6 ||
+      branchCount > 4 ||
+      totalChildCount > 9 ||
+      flowCount > 4 ||
+      cardCount > 4 ||
+      timelineCount > 5 ||
+      compCount > 4 ||
+      stepCount > 3;
+
+    if (!isDense) {
+      return { ...s, fitToSlide: true };
+    }
+    return {
+      ...s,
+      fitToSlide: true,
+      slideFontScale: s.slideFontScale ?? (isExtreme ? 0.78 : 0.85),
+    };
+  });
+}
+
+function formatExtractedInventory(inv: Record<string, unknown>): string {
+  const lines: string[] = [];
+  const title = sanitizeString(inv.detectedTitle, 180);
+  const struct = sanitizeString(inv.structureType, 40);
+  const lang = sanitizeString(inv.detectedLanguage, 40);
+  const summary = sanitizeString(inv.summary, 400);
+  if (title) lines.push(`Title: ${title}`);
+  if (struct || lang) {
+    lines.push(`Detected Structure: ${struct || 'notes'}${lang ? ` · Language: ${lang}` : ''}`);
+  }
+  if (summary) lines.push(`Overview: ${summary}`);
+
+  const sections = Array.isArray(inv.rawSections) ? inv.rawSections : [];
+  for (const secRaw of sections) {
+    if (!secRaw || typeof secRaw !== 'object') continue;
+    const sec = secRaw as Record<string, unknown>;
+    const heading = sanitizeString(sec.heading, 140);
+    if (heading) lines.push(`\n## ${heading}`);
+    const pts = Array.isArray(sec.points) ? sec.points : [];
+    for (const p of pts) {
+      const txt = sanitizeString(p, 400);
+      if (txt) lines.push(`- ${txt}`);
+    }
+    const headers = Array.isArray(sec.tableHeaders)
+      ? sec.tableHeaders.map((h) => sanitizeString(h, 80)).filter(Boolean)
+      : [];
+    const rows = Array.isArray(sec.tableRows) ? sec.tableRows : [];
+    if (headers.length > 0) {
+      lines.push(`| ${headers.join(' | ')} |`);
+    }
+    for (const r of rows) {
+      if (Array.isArray(r)) {
+        lines.push(`| ${r.map((c) => sanitizeString(c, 120)).join(' | ')} |`);
+      }
+    }
+    const branches = Array.isArray(sec.branches) ? sec.branches : [];
+    for (const bRaw of branches) {
+      if (!bRaw || typeof bRaw !== 'object') continue;
+      const b = bRaw as Record<string, unknown>;
+      const bTitle = sanitizeString(b.title, 120);
+      const bDetail = sanitizeString(b.detail, 180);
+      const bChildren = Array.isArray(b.children)
+        ? b.children.map((c) => sanitizeString(c, 100)).filter(Boolean)
+        : [];
+      if (bTitle) {
+        lines.push(`• ${bTitle}${bDetail ? `: ${bDetail}` : ''}${bChildren.length > 0 ? ` [${bChildren.join('; ')}]` : ''}`);
+      }
+    }
+    const formulas = Array.isArray(sec.formulas)
+      ? sec.formulas.map((f) => sanitizeString(f, 200)).filter(Boolean)
+      : [];
+    for (const f of formulas) lines.push(`Formula: ${f}`);
+  }
+  return lines.join('\n').trim();
 }
 
 type ExtractionUnit =
@@ -1739,6 +1901,7 @@ const app = express();
       const subjectHint = sanitizeString(body.subject, 120);
       const includeAnswers = body.includeAnswers !== false;
       const includeSummary = body.includeSummary !== false;
+      const overflowMode: 'shift' | 'fit' = body.overflowMode === 'fit' ? 'fit' : 'shift';
       const isAuto = body.slideCountHint === 'auto' || body.slideCountHint == null;
       const fixedTarget =
         !isAuto && typeof body.slideCountHint === 'number'
@@ -1787,15 +1950,20 @@ const app = express();
       const interaction = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
         ai.interactions.create({
           model,
-          system_instruction: `You are an expert educational content extractor and slide designer.
-1. Extract ALL readable content faithfully from every uploaded image/PDF/DOCX. If a page is rotated 90° or 270°, read it upright.
-2. Preserve the EXACT original language (keep Hindi/Devanagari as clean Unicode Devanagari, English as English) unless the teacher explicitly asks to translate.
-3. Put math formulas in valid LaTeX in the "formula" field (without outer $ delimiters). Never wrap text in markdown asterisks or #.
-4. ${fixedTarget ? `Target roughly ${fixedTarget} slides.` : 'AUTO MODE: Create as many slides as needed so EVERY SINGLE question and concept is included without skipping anything.'}
-5. Every "mcq" slide MUST include non-empty questionText, all 4 options A-D, questionNumber, ${includeAnswers ? 'correctAnswer, and explanation' : 'and a brief hint in explanation'}. For "Match the Following" (List-I / List-II) questions, include BOTH List-I and List-II lines separated by \\n inside questionText, and put the 4 matching code combinations inside options A-D. Never leave an MCQ slide blank or place answers only on a summary slide.
-6. Replicate any visible TABLE cell-for-cell using "layout": "table" (all headers & rows) and any MIND MAP / concept tree / spider diagram using "layout": "mindmap" with complete "mindmapData". For long notes (>5 bullets or >6 table rows), include ALL points so continuation slides preserve everything cleanly.
-7. ${includeSummary ? 'Include a concise final "summary" slide.' : ''}
-8. Deck format rule: ${getDeckTypeGuide(deckType)}`,
+          system_instruction: `You are an expert educational content extractor and slide designer working in two strict stages:
+Stage A (Content Extraction): Extract 100% of every readable point, heading, cell, branch, formula, and question faithfully from every uploaded image/PDF/DOCX. If rotated 90° or 270°, read upright.
+Stage B (PPT Structure Design): Map all extracted content into matched PowerPoint layouts covering every single point.
+1. Preserve the EXACT original language (keep Hindi/Devanagari as clean Unicode Devanagari, English as English) unless the teacher explicitly asks to translate.
+2. Put math formulas in valid LaTeX in the "formula" field (without outer $ delimiters). Never wrap text in markdown asterisks or #.
+3. ${fixedTarget ? `Target roughly ${fixedTarget} slides.` : 'AUTO MODE: Create as many slides as needed so EVERY SINGLE question and concept is included without skipping anything.'}
+4. Every "mcq" slide MUST include non-empty questionText, all 4 options A-D, questionNumber, ${includeAnswers ? 'correctAnswer, and explanation' : 'and a brief hint in explanation'}. For "Match the Following" (List-I / List-II) questions, include BOTH List-I and List-II lines separated by \\n inside questionText, and put the 4 matching code combinations inside options A-D. Never leave an MCQ slide blank or place answers only on a summary slide.
+5. Replicate any visible TABLE cell-for-cell using "layout": "table" (all headers & rows) and any MIND MAP / concept tree / spider diagram using "layout": "mindmap" with complete "mindmapData". ${
+            overflowMode === 'fit'
+              ? 'OVERFLOW RULE (ADJUST & FIT ON SAME SLIDE): Keep all related points consolidated on the same slide without dropping any item so nothing overflows needlessly.'
+              : 'OVERFLOW RULE (SHIFT TO NEXT SLIDE): For long notes (>5 bullets or >6 table rows), include ALL points so continuation slides preserve everything cleanly.'
+          }
+6. ${includeSummary ? 'Include a concise final "summary" slide.' : ''}
+7. Deck format rule: ${getDeckTypeGuide(deckType)}`,
           input: inputContent,
           ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
           response_format: {
@@ -1817,7 +1985,10 @@ const app = express();
       const rawNormalized = rawSlides.map((s, idx) =>
         normalizeSlide((s ?? {}) as Record<string, unknown>, idx),
       );
-      const slides = paginateOverflowSlidesServer(rawNormalized);
+      const slides =
+        overflowMode === 'fit'
+          ? applyFitModeIfDense(rawNormalized)
+          : paginateOverflowSlidesServer(rawNormalized);
       res.json({
         deckTitle: sanitizeString(parsedJson.deckTitle, 180) || 'Untitled Lecture Deck',
         deckSubtitle:
@@ -1876,6 +2047,7 @@ const app = express();
       const subjectHint = sanitizeString(body.subject, 120);
       const includeAnswers = body.includeAnswers !== false;
       const includeSummary = body.includeSummary !== false;
+      const overflowMode: 'shift' | 'fit' = body.overflowMode === 'fit' ? 'fit' : 'shift';
       const bilingualMcq = body.bilingualMcq === true;
       const bilingualMcqLayout: 'split' | 'stacked' =
         body.bilingualMcqLayout === 'stacked' ? 'stacked' : 'split';
@@ -2157,7 +2329,10 @@ CRITICAL RULES:
         });
 
         const { slides: dedupedRaw, removed } = dedupeAndSortSlides(allSlides, deckType);
-        const dedupedSlides = paginateOverflowSlidesServer(dedupedRaw);
+        const dedupedSlides =
+          overflowMode === 'fit'
+            ? applyFitModeIfDense(dedupedRaw)
+            : paginateOverflowSlidesServer(dedupedRaw);
         if (dedupedSlides.length === 0) {
           sendEvent('error', {
             message: 'No readable questions or notes could be extracted. Please try clearer files.',
@@ -2564,7 +2739,10 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
         slides = translated.slides;
       }
 
-      slides = paginateOverflowSlidesServer(slides);
+      slides =
+        overflowMode === 'fit'
+          ? applyFitModeIfDense(slides)
+          : paginateOverflowSlidesServer(slides);
 
       sendEvent('complete', {
         deckTitle: sanitizeString(parsedJson.deckTitle, 180) || 'Untitled Lecture Deck',
@@ -2828,7 +3006,7 @@ CRITICAL RULES:
     }
   });
 
-  // Contextual slide generator: append AI-crafted slides (from prompt and/or uploaded images/PDFs) into an open Studio deck
+  // Contextual slide generator: Two-Way workflow (1: Exhaustive Content Extraction -> 2: PPT Structure Design) + shift vs fit overflow handling
   app.post('/api/generate-slides-append', async (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -2847,9 +3025,11 @@ CRITICAL RULES:
       }
 
       const replicationFocus = sanitizeString(body.replicationFocus, 40) || 'auto';
+      const overflowMode: 'shift' | 'fit' = body.overflowMode === 'fit' ? 'fit' : 'shift';
+      const twoWayExtraction = body.twoWayExtraction !== false;
       const topicPrompt =
         rawTopicPrompt ||
-        'Carefully inspect the uploaded image(s) and replicate every visible table, mind map, concept tree, diagram, flowchart, chart, formula, and note faithfully into clean, editable 16:9 slides.';
+        'Extract ALL visible content from the uploaded image(s) and design matching editable 16:9 PowerPoint slides that cover 100% of every table, mind map, concept branch, diagram, chart, formula, label, and bullet point.';
 
       const deckTitle = sanitizeString(body.deckTitle, 180) || 'Lecture Deck';
       const subject = sanitizeString(body.subject, 120) || 'General Studies';
@@ -2882,27 +3062,8 @@ CRITICAL RULES:
       const replicationDirective = focusInstructionMap[replicationFocus] || focusInstructionMap.auto;
 
       const ai = getGeminiClient();
-      const systemInstruction = `You are expanding an existing classroom slide deck titled "${deckTitle}" (Subject: ${subject}).
-${
-  requestedCount
-    ? `Generate roughly ${requestedCount} crisp, publication-grade 16:9 slide(s)${units.length > 0 ? ' (or more if an uploaded table/diagram/note needs additional continuation slides to include 100% of visible items)' : ''}.`
-    : 'Generate as many crisp, publication-grade 16:9 slide(s) as needed so 100% of visible tables, mind maps, diagrams, formulas, and points from the uploaded image(s) are faithfully replicated without truncation.'
-}
-CRITICAL RULES:
-1. Do NOT generate a duplicate cover "title" slide unless explicitly requested. Output ready-to-insert content/visual/MCQ slides.
-2. ${units.length > 0 ? `${replicationDirective}\n` : ''}${RICH_VISUAL_ELEMENTS_GUIDE}
-3. Preserve the EXACT original language of any uploaded image/text (Hindi Devanagari stays clean Unicode Devanagari, English stays English) unless translation is requested or Bilingual MCQ mode is ON.
-4. For MCQ slides: ${
-        bilingualMcq
-          ? `use "layout": "${bilingualLayoutName}" with BOTH pure Unicode Devanagari Hindi (questionTextHi, optionsHi A-D, explanationHi) AND natural English (questionText, options A-D, explanation). Start questionNumber at ${startQuestionNumber} and increment sequentially.`
-          : `use "layout": "mcq" with options A-D, start questionNumber at ${startQuestionNumber}, and ${
-              includeAnswers ? 'include correctAnswer and concise explanation' : 'include a brief hint'
-            }.`
-      }
-5. Use clean plain text without markdown ** or # markers; put LaTeX math in "formula" without outer $.
-6. Deck style context: ${getDeckTypeGuide(deckType)}`;
 
-      const inputContent: Array<
+      const mediaContent: Array<
         | { type: 'image'; mime_type: string; data: string }
         | { type: 'document'; mime_type: string; data: string }
         | { type: 'text'; text: string }
@@ -2910,24 +3071,113 @@ CRITICAL RULES:
 
       for (const u of units) {
         if (u.kind === 'image') {
-          inputContent.push({ type: 'image', mime_type: u.mimeType, data: u.base64 });
+          mediaContent.push({ type: 'image', mime_type: u.mimeType, data: u.base64 });
         } else if (u.kind === 'pdf') {
-          inputContent.push({ type: 'document', mime_type: PDF_MIME, data: u.base64 });
+          mediaContent.push({ type: 'document', mime_type: PDF_MIME, data: u.base64 });
         } else {
-          inputContent.push({ type: 'text', text: `[Source: ${u.label}]\n${u.text}` });
+          mediaContent.push({ type: 'text', text: `[Source: ${u.label}]\n${u.text}` });
         }
       }
 
-      inputContent.push({
-        type: 'text',
-        text: `Existing slide titles in this deck (avoid duplicating): ${existingTitles.join(' | ') || '(none)'}\n\nTeacher request${requestedCount ? ` (${requestedCount} slides target)` : ' (auto-match uploaded visuals)'}:\n${topicPrompt}`,
-      });
+      // WAY 1: Exhaustive Content Extraction from Image / Document
+      let extractedInventoryJson: Record<string, unknown> | null = null;
+      let extractedContentText = '';
+
+      if (units.length > 0 && twoWayExtraction) {
+        try {
+          const extractInteraction = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
+            ai.interactions.create({
+              model,
+              system_instruction: `You are Stage 1 of a Two-Way Presentation Engine: EXHAUSTIVE CONTENT EXTRACTION FROM IMAGE.
+Your ONLY job in Stage 1 is to read the uploaded image(s)/document(s) line-by-line and extract 100% of ALL visible content without summarizing, dropping, or paraphrasing away details.
+RULES:
+1. If an image is rotated 90° or 270°, read it cleanly upright.
+2. Preserve exact source language (keep Hindi Devanagari in clean Unicode Devanagari; keep English in English).
+3. If there is a TABLE, extract EVERY column header into tableHeaders and EVERY SINGLE row verbatim into tableRows.
+4. If there is a MIND MAP / CONCEPT TREE / DIAGRAM, extract the central topic, every main branch title, branch details, and EVERY child sub-node verbatim into branches.
+5. If there are NOTES, LISTS, FLOWCHARTS, LABELS, FORMULAS, or MCQs, extract EVERY single bullet, step, equation, label, and option verbatim into rawSections[].points / formulas.
+6. Cover 100% of the content presented in the image — nothing may be omitted.`,
+              input: [
+                ...mediaContent,
+                {
+                  type: 'text',
+                  text: `Extract a complete, zero-skip inventory of EVERY text item, heading, bullet, table cell, mind-map node, diagram label, formula, and question in the uploaded source.\nTeacher focus hint: ${replicationFocus}\nTeacher prompt: ${topicPrompt}`,
+                },
+              ],
+              ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: EXTRACTION_INVENTORY_SCHEMA,
+              },
+              store: false,
+            }),
+          );
+
+          const parsedInv = safeParseJsonObject(extractInteraction.output_text || '');
+          if (parsedInv && Array.isArray(parsedInv.rawSections)) {
+            extractedInventoryJson = parsedInv;
+            extractedContentText = formatExtractedInventory(parsedInv);
+          }
+        } catch (stage1Err) {
+          console.warn(
+            'Stage 1 extraction fallback to direct pass:',
+            stage1Err instanceof Error ? stage1Err.message : String(stage1Err),
+          );
+        }
+      }
+
+      // WAY 2: PPT Structure Design covering 100% of extracted inventory + overflow preference
+      const overflowDirective =
+        overflowMode === 'fit'
+          ? 'OVERFLOW MODE = ADJUST & FIT ON SAME SLIDE: Keep all extracted points consolidated cleanly inside the target slide count without splitting into continuation slides. Do NOT omit or drop any item from the extracted inventory — organize tightly across rich cards, structured table rows, two-column/mindmap/flow slots so 100% of extracted points appear on the slide.'
+          : 'OVERFLOW MODE = SHIFT TO NEXT SLIDE: Cover 100% of the extracted inventory cleanly with comfortable reading room. Whenever content exceeds 1 slide capacity (>5 bullets, >6 table rows, >4 mind-map branches, or >4 flow steps), automatically split and shift remaining items cleanly into continuation slide(s) labeled "(Cont.)" so NOTHING is ever truncated or cramped.';
+
+      const systemInstruction = `You are Stage 2 of a Two-Way Presentation Engine: PPT STRUCTURE DESIGN.
+Deck: "${deckTitle}" (Subject: ${subject}).
+${
+  overflowMode === 'fit' && requestedCount
+    ? `Target ${requestedCount} slide(s) and keep ALL extracted points neatly structured within them.`
+    : requestedCount
+      ? `Start with roughly ${requestedCount} slide(s)${units.length > 0 ? ', and add continuation slides whenever needed so 100% of extracted items fit cleanly' : ''}.`
+      : 'Create as many crisp 16:9 slide(s) as needed so 100% of every table, mind map, diagram, formula, and point from the extracted inventory is faithfully designed.'
+}
+CRITICAL RULES:
+1. Do NOT generate a duplicate cover "title" slide unless explicitly requested. Output ready-to-insert content/visual/MCQ slides.
+2. ${units.length > 0 ? `${replicationDirective}\n` : ''}${overflowDirective}\n${RICH_VISUAL_ELEMENTS_GUIDE}
+3. ZERO CONTENT LOSS: Every single heading, point, row, branch, child node, formula, and label in the Stage 1 Extracted Inventory MUST appear in the generated slides.
+4. Preserve the EXACT original language of the uploaded image/text (Hindi Devanagari stays clean Unicode Devanagari, English stays English) unless translation is requested or Bilingual MCQ mode is ON.
+5. For MCQ slides: ${
+        bilingualMcq
+          ? `use "layout": "${bilingualLayoutName}" with BOTH pure Unicode Devanagari Hindi (questionTextHi, optionsHi A-D, explanationHi) AND natural English (questionText, options A-D, explanation). Start questionNumber at ${startQuestionNumber} and increment sequentially.`
+          : `use "layout": "mcq" with options A-D, start questionNumber at ${startQuestionNumber}, and ${
+              includeAnswers ? 'include correctAnswer and concise explanation' : 'include a brief hint'
+            }.`
+      }
+6. Use clean plain text without markdown ** or # markers; put LaTeX math in "formula" without outer $.
+7. Deck style context: ${getDeckTypeGuide(deckType)}`;
+
+      const stage2Input = [
+        ...mediaContent,
+        ...(extractedInventoryJson
+          ? [
+              {
+                type: 'text' as const,
+                text: `STAGE 1 EXTRACTED CONTENT INVENTORY (100% MUST BE COVERED IN YOUR PPT SLIDES):\n${JSON.stringify(extractedInventoryJson)}`,
+              },
+            ]
+          : []),
+        {
+          type: 'text' as const,
+          text: `Existing slide titles in this deck (avoid duplicating): ${existingTitles.join(' | ') || '(none)'}\nOverflow preference: ${overflowMode === 'fit' ? 'Adjust & fit cleanly on the same slide without dropping points' : 'Shift overflow cleanly onto next slide(s)'}\nTeacher request${requestedCount ? ` (${requestedCount} slides target)` : ' (auto-match uploaded visuals)'}:\n${topicPrompt}`,
+        },
+      ];
 
       const interaction = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
         ai.interactions.create({
           model,
           system_instruction: systemInstruction,
-          input: inputContent,
+          input: stage2Input,
           ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
           response_format: {
             type: 'text',
@@ -2969,9 +3219,16 @@ CRITICAL RULES:
         slides = translated.slides;
       }
 
-      slides = paginateOverflowSlidesServer(slides);
+      slides =
+        overflowMode === 'fit'
+          ? applyFitModeIfDense(slides)
+          : paginateOverflowSlidesServer(slides);
 
-      res.json({ slides });
+      res.json({
+        slides,
+        extractedContent: extractedContentText || sanitizeString(parsed?.extractedSummary, 1000) || undefined,
+        twoWayUsed: Boolean(extractedInventoryJson),
+      });
     } catch (err) {
       const mapped = mapGeminiError(err);
       console.error('Append slides error:', err instanceof Error ? err.message : String(err));

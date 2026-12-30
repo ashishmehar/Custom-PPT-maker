@@ -1,5 +1,7 @@
 import {
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   ChevronDown,
   ChevronLeft,
@@ -14,14 +16,19 @@ import {
   ListOrdered,
   Loader2,
   Maximize2,
+  Move,
+  Palette,
   Plus,
   Redo2,
+  RotateCcw,
   Search,
   Sparkles,
   StickyNote,
   Trash2,
+  Type,
   Undo2,
   Upload,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
@@ -59,6 +66,7 @@ import {
   paginateSingleSlide,
   slideHasOverflow,
 } from '../utils/slidePagination';
+import { extractPaletteFromImage } from '../utils/imagePalette';
 
 async function optimizeStudioImage(file: File): Promise<{
   dataUrl: string;
@@ -174,6 +182,8 @@ export default function SlideStudioView({
   const [mobileTab, setMobileTab] = useState<'stage' | 'slides' | 'edit'>('stage');
   const [canvasZoom, setCanvasZoom] = useState<number>(100);
   const [showNotesDrawer, setShowNotesDrawer] = useState(false);
+  const [interactionMode, setInteractionMode] = useState<'edit' | 'move'>('edit');
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [showAiAppendModal, setShowAiAppendModal] = useState(false);
@@ -182,6 +192,7 @@ export default function SlideStudioView({
   const [aiAppendReplicationFocus, setAiAppendReplicationFocus] = useState<
     'auto' | 'table' | 'mindmap' | 'process-flow' | 'chart' | 'comparison' | 'mcq'
   >('auto');
+  const [aiAppendOverflowMode, setAiAppendOverflowMode] = useState<'shift' | 'fit'>('shift');
   const [aiAppendCount, setAiAppendCount] = useState<number | 'auto'>(3);
   const [aiAppendBilingual, setAiAppendBilingual] = useState(false);
   const [isAiAppending, setIsAiAppending] = useState(false);
@@ -189,6 +200,14 @@ export default function SlideStudioView({
   const [isAiAppendDragging, setIsAiAppendDragging] = useState(false);
   const [aiAppendError, setAiAppendError] = useState<string | null>(null);
   const aiAppendFileRef = useRef<HTMLInputElement>(null);
+  const [rebuildFocus, setRebuildFocus] = useState<
+    'auto' | 'table' | 'mindmap' | 'process-flow' | 'chart' | 'comparison' | 'mcq'
+  >('auto');
+  const [rebuildOverflowMode, setRebuildOverflowMode] = useState<'shift' | 'fit'>('shift');
+  const [isRebuildingImage, setIsRebuildingImage] = useState(false);
+  const [isExtractingPalette, setIsExtractingPalette] = useState(false);
+  const [lastExtractedContent, setLastExtractedContent] = useState<string | null>(null);
+  const [showExtractedContent, setShowExtractedContent] = useState(false);
 
   // Undo / Redo history stack (up to 40 deck snapshots)
   const [historyPast, setHistoryPast] = useState<GeneratedDeck[]>([]);
@@ -259,6 +278,7 @@ export default function SlideStudioView({
 
   useEffect(() => {
     onActiveSlideChange?.(safeIndex);
+    setSelectedElementId(null);
   }, [safeIndex, onActiveSlideChange]);
 
   const indexedSlides = useMemo(() => {
@@ -350,6 +370,41 @@ export default function SlideStudioView({
       }
 
       if (isEditing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (interactionMode === 'move' && selectedElementId && currentSlide) {
+        const step = e.shiftKey ? 2 : 0.5;
+        const clampOffset = (v: number) => Math.round(Math.max(-42, Math.min(42, v)) * 10) / 10;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setSelectedElementId(null);
+          return;
+        }
+        if (
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown'
+        ) {
+          e.preventDefault();
+          const cur = currentSlide.elementOffsets?.[selectedElementId] ?? { dx: 0, dy: 0 };
+          const ddx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+          const ddy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+          const nextOffsets = {
+            ...(currentSlide.elementOffsets || {}),
+            [selectedElementId]: {
+              dx: clampOffset(cur.dx + ddx),
+              dy: clampOffset(cur.dy + ddy),
+            },
+          };
+          const nextSlides = deck.slides.map((s, i) =>
+            i === safeIndex ? { ...s, elementOffsets: nextOffsets } : s,
+          );
+          commitDeckUpdate(
+            { ...deck, slides: nextSlides, updatedAt: new Date().toISOString() },
+            `move-${safeIndex}-${selectedElementId}`,
+          );
+          return;
+        }
+      }
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         setSelectedIndex((prev) => Math.min(deck.slides.length - 1, prev + 1));
@@ -366,7 +421,17 @@ export default function SlideStudioView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isPresenting, deck, handleUndo, handleRedo, commitDeckUpdate]);
+  }, [
+    isPresenting,
+    deck,
+    handleUndo,
+    handleRedo,
+    commitDeckUpdate,
+    interactionMode,
+    selectedElementId,
+    currentSlide,
+    safeIndex,
+  ]);
 
   const updateSlide = (idx: number, patch: Partial<Slide>) => {
     const nextSlides = deck.slides.map((s, i) => (i === idx ? { ...s, ...patch } : s));
@@ -834,7 +899,8 @@ export default function SlideStudioView({
   const handleSplitOverflowSlide = (idx: number) => {
     const src = deck.slides[idx];
     if (!src) return;
-    const parts = paginateSingleSlide(src);
+    const cleanSrc: Slide = { ...src, fitToSlide: false, slideFontScale: undefined };
+    const parts = paginateSingleSlide(cleanSrc);
     if (parts.length <= 1) return;
     const nextSlides = [
       ...deck.slides.slice(0, idx),
@@ -850,6 +916,64 @@ export default function SlideStudioView({
       tone: 'ok',
       text: `Shifted overflowing points across ${parts.length} clean slides.`,
     });
+  };
+
+  const handleToggleFitOnSameSlide = (idx: number) => {
+    const src = deck.slides[idx];
+    if (!src) return;
+    if (src.fitToSlide) {
+      updateSlide(idx, { fitToSlide: false, slideFontScale: undefined });
+      setTranslateNotice({
+        tone: 'ok',
+        text: `Restored standard spacing on slide #${idx + 1}.`,
+      });
+    } else {
+      updateSlide(idx, {
+        fitToSlide: true,
+        slideFontScale: src.slideFontScale ?? 0.85,
+      });
+      setTranslateNotice({
+        tone: 'ok',
+        text: `Adjusted & fit all content cleanly onto slide #${idx + 1}.`,
+      });
+    }
+  };
+
+  const adjustCurrentSlideFontScale = (delta: number) => {
+    if (!currentSlide) return;
+    const cur = currentSlide.slideFontScale ?? 1;
+    const next = Math.max(0.7, Math.min(1.25, Math.round((cur + delta) * 100) / 100));
+    updateSlide(safeIndex, { slideFontScale: next === 1 ? undefined : next });
+  };
+
+  const nudgeSelectedElement = (ddx: number, ddy: number) => {
+    if (!currentSlide || !selectedElementId) return;
+    const clampOffset = (v: number) => Math.round(Math.max(-42, Math.min(42, v)) * 10) / 10;
+    const cur = currentSlide.elementOffsets?.[selectedElementId] ?? { dx: 0, dy: 0 };
+    updateSlide(safeIndex, {
+      elementOffsets: {
+        ...(currentSlide.elementOffsets || {}),
+        [selectedElementId]: {
+          dx: clampOffset(cur.dx + ddx),
+          dy: clampOffset(cur.dy + ddy),
+        },
+      },
+    });
+  };
+
+  const resetElementOffset = (elementId: string) => {
+    if (!currentSlide?.elementOffsets) return;
+    const next = { ...currentSlide.elementOffsets };
+    delete next[elementId];
+    updateSlide(safeIndex, {
+      elementOffsets: Object.keys(next).length > 0 ? next : undefined,
+    });
+  };
+
+  const resetAllElementOffsets = () => {
+    if (!currentSlide) return;
+    updateSlide(safeIndex, { elementOffsets: undefined });
+    setSelectedElementId(null);
   };
 
   const handleTranslateBilingual = async (scope: 'current' | 'all') => {
@@ -1100,6 +1224,8 @@ export default function SlideStudioView({
           topicPrompt: aiAppendPrompt.trim(),
           images: aiAppendImages.map((img) => ({ name: img.name, dataUrl: img.dataUrl })),
           replicationFocus: aiAppendReplicationFocus,
+          overflowMode: aiAppendOverflowMode,
+          twoWayExtraction: true,
           deckTitle: deck.title,
           subject: deck.subject,
           deckType: deck.deckType,
@@ -1120,7 +1246,14 @@ export default function SlideStudioView({
       if (rawGenerated.length === 0) {
         throw new Error('No slides returned. Try a clearer prompt or higher-resolution image.');
       }
-      const generated = paginateOverflowSlides(rawGenerated);
+      const generated =
+        aiAppendOverflowMode === 'shift'
+          ? paginateOverflowSlides(rawGenerated)
+          : rawGenerated;
+      if (typeof data.extractedContent === 'string' && data.extractedContent.trim()) {
+        setLastExtractedContent(data.extractedContent.trim());
+        setShowExtractedContent(false);
+      }
       const insertAt = safeIndex + 1;
       const nextSlides = [
         ...deck.slides.slice(0, insertAt),
@@ -1140,12 +1273,128 @@ export default function SlideStudioView({
       setShowAiAppendModal(false);
       setTranslateNotice({
         tone: 'ok',
-        text: `Generated & inserted ${generated.length} AI slide${generated.length === 1 ? '' : 's'} after slide #${safeIndex + 1}.`,
+        text: `${data.twoWayUsed ? 'Two-Way AI extracted & designed' : 'Generated & inserted'} ${generated.length} slide${generated.length === 1 ? '' : 's'} after slide #${safeIndex + 1}.`,
       });
     } catch (err) {
       setAiAppendError(err instanceof Error ? err.message : 'Failed to generate slides.');
     } finally {
       setIsAiAppending(false);
+    }
+  };
+
+  const handleRebuildSlideImage = async (mode: 'replace' | 'insert') => {
+    if (!currentSlide?.imageDataUrl || isRebuildingImage) return;
+    setIsRebuildingImage(true);
+    setTranslateNotice(null);
+    try {
+      const mcqCount = deck.slides.filter((s) => isMcqSlide(s)).length;
+      const resp = await fetch('/api/generate-slides-append', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topicPrompt:
+            currentSlide.imageCaption ||
+            currentSlide.title ||
+            'Replicate the exact structure of this slide image into native editable PowerPoint elements (table, mind map, process flow, chart, comparison, or MCQ).',
+          images: [{ name: `slide-${safeIndex + 1}.png`, dataUrl: currentSlide.imageDataUrl }],
+          replicationFocus: rebuildFocus,
+          overflowMode: rebuildOverflowMode,
+          twoWayExtraction: true,
+          deckTitle: deck.title,
+          subject: deck.subject,
+          deckType: deck.deckType,
+          count: rebuildOverflowMode === 'fit' ? 1 : 'auto',
+          bilingualMcq: false,
+          bilingualMcqLayout: 'stacked',
+          includeAnswers: showAnswers,
+          startQuestionNumber: mcqCount + 1,
+          existingTitles: deck.slides.map((s) => s.title).slice(0, 15),
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not rebuild slide image.');
+      }
+      const rawGenerated: Slide[] = Array.isArray(data.slides) ? data.slides : [];
+      if (rawGenerated.length === 0) {
+        throw new Error('Could not extract editable structure from this image.');
+      }
+      const generated =
+        rebuildOverflowMode === 'shift'
+          ? paginateOverflowSlides(rawGenerated)
+          : rawGenerated;
+      if (typeof data.extractedContent === 'string' && data.extractedContent.trim()) {
+        setLastExtractedContent(data.extractedContent.trim());
+        setShowExtractedContent(false);
+      }
+      if (mode === 'replace') {
+        const nextSlides = [
+          ...deck.slides.slice(0, safeIndex),
+          ...generated,
+          ...deck.slides.slice(safeIndex + 1),
+        ];
+        commitDeckUpdate({
+          ...deck,
+          slides: nextSlides,
+          updatedAt: new Date().toISOString(),
+        });
+        setSelectedIndex(safeIndex);
+        setTranslateNotice({
+          tone: 'ok',
+          text: `Rebuilt slide #${safeIndex + 1} into ${generated.length} editable slide${generated.length === 1 ? '' : 's'} covering all extracted content.`,
+        });
+      } else {
+        const insertAt = safeIndex + 1;
+        const nextSlides = [
+          ...deck.slides.slice(0, insertAt),
+          ...generated,
+          ...deck.slides.slice(insertAt),
+        ];
+        commitDeckUpdate({
+          ...deck,
+          slides: nextSlides,
+          updatedAt: new Date().toISOString(),
+        });
+        setSelectedIndex(insertAt);
+        setTranslateNotice({
+          tone: 'ok',
+          text: `Inserted ${generated.length} editable slide${generated.length === 1 ? '' : 's'} after slide #${safeIndex + 1}.`,
+        });
+      }
+    } catch (err) {
+      setTranslateNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Failed to rebuild slide image.',
+      });
+    } finally {
+      setIsRebuildingImage(false);
+    }
+  };
+
+  const handleApplyPaletteFromImage = async (dataUrl: string) => {
+    if (!dataUrl || isExtractingPalette) return;
+    setIsExtractingPalette(true);
+    try {
+      const sampled = await extractPaletteFromImage(dataUrl);
+      commitDeckUpdate({
+        ...deck,
+        brandKit: {
+          ...deck.brandKit,
+          palette: sampled,
+        },
+        updatedAt: new Date().toISOString(),
+      });
+      setTranslateNotice({
+        tone: 'ok',
+        text: 'Matched deck background & accent colors from image.',
+      });
+    } catch {
+      setTranslateNotice({
+        tone: 'error',
+        text: 'Could not sample colors from this image.',
+      });
+    } finally {
+      setIsExtractingPalette(false);
     }
   };
 
@@ -1261,6 +1510,43 @@ export default function SlideStudioView({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 w-full sm:w-auto justify-between sm:justify-end">
+            {/* Edit Text vs Move Elements Mode Toggle (PowerPoint-style) */}
+            <div
+              role="group"
+              aria-label="Canvas interaction mode"
+              className="flex items-center rounded-lg border border-[#E2E5EB] bg-[#F8FAFC] p-0.5 shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setInteractionMode('edit');
+                  setSelectedElementId(null);
+                }}
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  interactionMode === 'edit'
+                    ? 'bg-white text-[#1E40AF] shadow-xs'
+                    : 'text-[#525B6C] hover:text-[#111827]'
+                }`}
+                title="Click any text on the slide to edit directly"
+              >
+                <Type className="h-3.5 w-3.5" />
+                <span>Edit Text</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInteractionMode('move')}
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  interactionMode === 'move'
+                    ? 'bg-[#2563EB] text-white shadow-xs'
+                    : 'text-[#525B6C] hover:text-[#111827]'
+                }`}
+                title="Drag boxes, tables, diagrams, options, or headings anywhere on the slide"
+              >
+                <Move className="h-3.5 w-3.5" />
+                <span>Move Elements</span>
+              </button>
+            </div>
+
             {/* Ribbon AI Generate Slides button */}
             <button
               type="button"
@@ -1693,7 +1979,10 @@ export default function SlideStudioView({
                     totalSlides={deck.slides.length}
                     brandKit={deck.brandKit}
                     showAnswer={showAnswers}
-                    editable={!isPresenting}
+                    editable={!isPresenting && interactionMode === 'edit'}
+                    interactionMode={isPresenting ? 'edit' : interactionMode}
+                    selectedElementId={selectedElementId}
+                    onSelectElement={setSelectedElementId}
                     onUpdateSlide={(patch) => updateSlide(safeIndex, patch)}
                   />
                 </div>
@@ -1723,7 +2012,9 @@ export default function SlideStudioView({
                       <ChevronRight className="h-4 w-4" />
                     </button>
                     <span className="hidden sm:inline ml-2 text-[11px] text-[#64748B]">
-                      Click any text on the slide to edit directly
+                      {interactionMode === 'move'
+                        ? 'Drag any highlighted block to reposition · Arrow keys nudge · Esc deselects'
+                        : 'Click any text on the slide to edit directly'}
                     </span>
                   </div>
 
@@ -1949,19 +2240,185 @@ export default function SlideStudioView({
                 />
               </div>
 
-              {slideHasOverflow(currentSlide) && (
-                <div className="p-2.5 rounded-lg border border-[#F59E0B]/40 bg-[#FFFBEB] flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-[#92400E] leading-snug">
-                    Points exceed 1 slide capacity.
-                  </span>
+              {(interactionMode === 'move' ||
+                (currentSlide.elementOffsets && Object.keys(currentSlide.elementOffsets).length > 0)) && (
+                <div className="p-2.5 rounded-lg border border-[#2563EB]/30 bg-[#EFF6FF] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1D4ED8]">
+                      <Move className="h-3.5 w-3.5 shrink-0" />
+                      Element Position
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInteractionMode((m) => (m === 'move' ? 'edit' : 'move'))
+                        }
+                        className="px-2 py-0.5 rounded bg-white border border-[#BFDBFE] text-[10px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE]"
+                      >
+                        {interactionMode === 'move' ? 'Done moving' : 'Enable drag'}
+                      </button>
+                      {currentSlide.elementOffsets &&
+                        Object.keys(currentSlide.elementOffsets).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={resetAllElementOffsets}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white border border-[#CBD5E1] text-[10px] font-medium text-[#475569] hover:text-[#DC2626]"
+                            title="Reset all moved elements on this slide"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            Reset all
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                  {selectedElementId ? (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold text-[#111827] truncate">
+                          Selected: <span className="font-mono text-[#1D4ED8]">{selectedElementId}</span>
+                        </div>
+                        <div className="text-[10px] font-mono tabular-nums text-[#475569]">
+                          x {(currentSlide.elementOffsets?.[selectedElementId]?.dx ?? 0) >= 0 ? '+' : ''}
+                          {(currentSlide.elementOffsets?.[selectedElementId]?.dx ?? 0).toFixed(1)}% · y{' '}
+                          {(currentSlide.elementOffsets?.[selectedElementId]?.dy ?? 0) >= 0 ? '+' : ''}
+                          {(currentSlide.elementOffsets?.[selectedElementId]?.dy ?? 0).toFixed(1)}%
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => nudgeSelectedElement(-1, 0)}
+                          aria-label="Nudge left"
+                          className="p-1 rounded bg-white border border-[#CBD5E1] text-[#334155] hover:bg-[#F8FAFC]"
+                        >
+                          <ArrowLeft className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => nudgeSelectedElement(0, -1)}
+                          aria-label="Nudge up"
+                          className="p-1 rounded bg-white border border-[#CBD5E1] text-[#334155] hover:bg-[#F8FAFC]"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => nudgeSelectedElement(0, 1)}
+                          aria-label="Nudge down"
+                          className="p-1 rounded bg-white border border-[#CBD5E1] text-[#334155] hover:bg-[#F8FAFC]"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => nudgeSelectedElement(1, 0)}
+                          aria-label="Nudge right"
+                          className="p-1 rounded bg-white border border-[#CBD5E1] text-[#334155] hover:bg-[#F8FAFC]"
+                        >
+                          <ArrowRight className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => resetElementOffset(selectedElementId)}
+                          title="Reset selected element"
+                          className="px-1.5 py-1 rounded bg-white border border-[#CBD5E1] text-[10px] font-medium text-[#475569] hover:text-[#DC2626]"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-[#3B82F6] leading-snug">
+                      Click or drag any block on the slide canvas to reposition it. Exported PPTX &amp; PDF match these exact positions.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Per-slide Text Size & Overflow Action (Shift to next slide vs Fit on same slide) */}
+              <div className="p-2.5 rounded-lg border border-[#E2E5EB] bg-[#F8FAFC] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[#334155]">This slide text &amp; fit</span>
+                  <div className="flex items-center rounded-md border border-[#D4DAE3] bg-white overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => adjustCurrentSlideFontScale(-0.05)}
+                      className="px-1.5 py-0.5 text-[11px] font-semibold text-[#334155] hover:bg-[#F1F5F9] border-r border-[#ECEFF4]"
+                      title="Smaller text on this slide only"
+                    >
+                      A−
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateSlide(safeIndex, { slideFontScale: undefined })}
+                      className="px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-[#111827] hover:bg-[#F1F5F9] min-w-[38px]"
+                      title="Reset slide text scale to 100%"
+                    >
+                      {Math.round((currentSlide.slideFontScale ?? 1) * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => adjustCurrentSlideFontScale(0.05)}
+                      className="px-1.5 py-0.5 text-[11px] font-semibold text-[#334155] hover:bg-[#F1F5F9] border-l border-[#ECEFF4]"
+                      title="Larger text on this slide only"
+                    >
+                      A+
+                    </button>
+                  </div>
+                </div>
+                {(slideHasOverflow(currentSlide) || currentSlide.fitToSlide) && (
+                  <div className="space-y-1.5 pt-1 border-t border-[#E2E5EB]">
+                    <div className="text-[11px] text-[#92400E] leading-snug">
+                      {currentSlide.fitToSlide
+                        ? 'Adjusted to fit all points on this single slide.'
+                        : 'Content exceeds standard 1-page capacity:'}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSplitOverflowSlide(safeIndex)}
+                        disabled={!slideHasOverflow({ ...currentSlide, fitToSlide: false })}
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md bg-[#B45309] text-white text-[11px] font-semibold hover:bg-[#92400E] disabled:opacity-45 whitespace-nowrap"
+                      >
+                        Shift to next
+                        <ChevronRight className="h-3 w-3 shrink-0" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleFitOnSameSlide(safeIndex)}
+                        className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md text-[11px] font-semibold border whitespace-nowrap ${
+                          currentSlide.fitToSlide
+                            ? 'bg-[#1E40AF] text-white border-[#1E40AF]'
+                            : 'bg-white text-[#1E40AF] border-[#1E40AF]/40 hover:bg-[#EEF2FF]'
+                        }`}
+                      >
+                        {currentSlide.fitToSlide ? 'Fitted on page ✓' : 'Fit on same slide'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {lastExtractedContent && (
+                <div className="rounded-lg border border-[#CBD5E1] bg-white overflow-hidden">
                   <button
                     type="button"
-                    onClick={() => handleSplitOverflowSlide(safeIndex)}
-                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#B45309] text-white text-[11px] font-semibold hover:bg-[#92400E]"
+                    onClick={() => setShowExtractedContent((v) => !v)}
+                    className="w-full px-2.5 py-2 flex items-center justify-between text-left bg-[#F8FAFC] hover:bg-[#F1F5F9]"
                   >
-                    Split to next slide
-                    <ChevronRight className="h-3 w-3" />
+                    <span className="text-[11px] font-semibold text-[#334155]">
+                      Two-Way Extracted Content
+                    </span>
+                    <span className="text-[10px] font-semibold text-[#1E40AF]">
+                      {showExtractedContent ? 'Hide' : 'Inspect'}
+                    </span>
                   </button>
+                  {showExtractedContent && (
+                    <pre className="p-2.5 max-h-44 overflow-y-auto text-[10px] leading-relaxed text-[#334155] whitespace-pre-wrap font-sans border-t border-[#ECEFF4]">
+                      {lastExtractedContent}
+                    </pre>
+                  )}
                 </div>
               )}
 
@@ -2704,6 +3161,88 @@ export default function SlideStudioView({
                           )}
                         </div>
                       </div>
+                      {currentSlide.imageDataUrl && (
+                        <div className="rounded-lg border border-[#1E40AF]/25 bg-[#F5F8FF] p-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1E40AF]">
+                              <Wand2 className="h-3.5 w-3.5 shrink-0" />
+                              Rebuild image as editable slide
+                            </span>
+                          </div>
+                          <select
+                            value={rebuildFocus}
+                            onChange={(e) =>
+                              setRebuildFocus(e.target.value as typeof rebuildFocus)
+                            }
+                            aria-label="Target editable structure"
+                            className="w-full rounded-md border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-medium text-[#111827]"
+                          >
+                            <option value="auto">Auto-detect (Table / Mind Map / Flow / Chart)</option>
+                            <option value="table">Rebuild as Editable Table</option>
+                            <option value="mindmap">Rebuild as Mind Map Tree</option>
+                            <option value="process-flow">Rebuild as Process Flow</option>
+                            <option value="chart">Rebuild as Chart / Graph</option>
+                            <option value="comparison">Rebuild as Two-Column Comparison</option>
+                            <option value="mcq">Extract as Practice MCQs</option>
+                          </select>
+                          <div className="space-y-1">
+                            <span className="block text-[10px] font-medium text-[#475569]">
+                              If content exceeds 1 slide:
+                            </span>
+                            <div className="grid grid-cols-2 rounded-md border border-[#CBD5E1] bg-white p-0.5 gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setRebuildOverflowMode('shift')}
+                                className={`py-1 rounded text-[10px] font-semibold transition-colors ${
+                                  rebuildOverflowMode === 'shift'
+                                    ? 'bg-[#1E40AF] text-white'
+                                    : 'text-[#475569] hover:text-[#111827]'
+                                }`}
+                              >
+                                Shift to next slide
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRebuildOverflowMode('fit')}
+                                className={`py-1 rounded text-[10px] font-semibold transition-colors ${
+                                  rebuildOverflowMode === 'fit'
+                                    ? 'bg-[#1E40AF] text-white'
+                                    : 'text-[#475569] hover:text-[#111827]'
+                                }`}
+                              >
+                                Fit on same slide
+                              </button>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isRebuildingImage}
+                              onClick={() => handleRebuildSlideImage('replace')}
+                              className="px-2 py-1.5 rounded-md bg-[#1E40AF] text-white text-[11px] font-semibold hover:bg-[#1E3A8A] disabled:opacity-50"
+                            >
+                              {isRebuildingImage ? 'Rebuilding…' : 'Replace slide'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isRebuildingImage}
+                              onClick={() => handleRebuildSlideImage('insert')}
+                              className="px-2 py-1.5 rounded-md border border-[#1E40AF]/40 bg-white text-[#1E40AF] text-[11px] font-semibold hover:bg-[#EEF2FF] disabled:opacity-50"
+                            >
+                              Insert editable copy
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isExtractingPalette}
+                            onClick={() => handleApplyPaletteFromImage(currentSlide.imageDataUrl!)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md border border-[#D4DAE3] bg-white hover:bg-[#F8FAFC] text-[11px] font-medium text-[#334155] disabled:opacity-50"
+                          >
+                            <Palette className="h-3.5 w-3.5 text-[#1E40AF]" />
+                            {isExtractingPalette ? 'Matching colors…' : 'Match deck colors from image'}
+                          </button>
+                        </div>
+                      )}
                       <div>
                         <label className="block font-medium text-[#525B6C] mb-1">
                           Placeholder label
@@ -3353,10 +3892,26 @@ export default function SlideStudioView({
 
               {/* Structure Replication Selector (active whenever images are uploaded) */}
               {aiAppendImages.length > 0 && (
-                <div>
-                  <label className="block text-xs font-medium text-[#334155] mb-1">
-                    Image structure replication
-                  </label>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-[#334155]">
+                      Image structure replication
+                    </label>
+                    {aiAppendImages.some((x) => x.kind === 'image') && (
+                      <button
+                        type="button"
+                        disabled={isExtractingPalette}
+                        onClick={() => {
+                          const firstImg = aiAppendImages.find((x) => x.kind === 'image');
+                          if (firstImg) handleApplyPaletteFromImage(firstImg.dataUrl);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1E40AF] hover:underline disabled:opacity-50"
+                      >
+                        <Palette className="h-3 w-3" />
+                        {isExtractingPalette ? 'Matching…' : 'Match colors from image'}
+                      </button>
+                    )}
+                  </div>
                   <select
                     value={aiAppendReplicationFocus}
                     onChange={(e) =>
@@ -3376,8 +3931,42 @@ export default function SlideStudioView({
                     <option value="comparison">Replicate as Side-by-Side Comparison</option>
                     <option value="mcq">Extract as Practice MCQs</option>
                   </select>
+                  <p className="text-[11px] text-[#475569] leading-snug">
+                    Two-Way AI: 1. Extracts 100% of visible image content · 2. Designs structured editable PPT slides.
+                  </p>
                 </div>
               )}
+
+              {/* Overflow Handling Option (Shift to next slide vs Adjust on same slide) */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[#334155]">
+                  If extracted content exceeds 1 page:
+                </label>
+                <div className="grid grid-cols-2 rounded-lg border border-[#D4DAE3] bg-[#F8FAFC] p-0.5 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setAiAppendOverflowMode('shift')}
+                    className={`py-1.5 px-2.5 rounded-md text-xs font-semibold transition-colors ${
+                      aiAppendOverflowMode === 'shift'
+                        ? 'bg-[#1E40AF] text-white shadow-xs'
+                        : 'text-[#525B6C] hover:text-[#111827]'
+                    }`}
+                  >
+                    Shift to next slide
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiAppendOverflowMode('fit')}
+                    className={`py-1.5 px-2.5 rounded-md text-xs font-semibold transition-colors ${
+                      aiAppendOverflowMode === 'fit'
+                        ? 'bg-[#1E40AF] text-white shadow-xs'
+                        : 'text-[#525B6C] hover:text-[#111827]'
+                    }`}
+                  >
+                    Adjust on same slide
+                  </button>
+                </div>
+              </div>
 
               <div>
                 <label className="block text-xs font-medium text-[#334155] mb-1">

@@ -11,6 +11,7 @@ import {
 import { resolveSlideTheme } from '../utils/themeTokens';
 import InlineEditText from './InlineEditText';
 import MathBlock from './MathBlock';
+import MovableRegion, { RegionOffset } from './MovableRegion';
 
 interface SlideCanvasProps {
   slide: Slide;
@@ -21,6 +22,9 @@ interface SlideCanvasProps {
   compact?: boolean;
   editable?: boolean;
   onUpdateSlide?: (patch: Partial<Slide>) => void;
+  interactionMode?: 'edit' | 'move';
+  selectedElementId?: string | null;
+  onSelectElement?: (id: string | null) => void;
 }
 
 /**
@@ -430,14 +434,44 @@ export default function SlideCanvas({
   compact = false,
   editable = false,
   onUpdateSlide,
+  interactionMode = 'edit',
+  selectedElementId = null,
+  onSelectElement,
 }: SlideCanvasProps) {
   const { palette, instituteName, classLabel, footerText, logoDataUrl, instructorName, subject } =
     brandKit;
   const theme = resolveSlideTheme(palette, slide, slideNumber - 1);
-  const fontScale = normalizeFontScale(brandKit.fontScale);
+  const fontScale = slide.slideFontScale
+    ? normalizeFontScale(slide.slideFontScale)
+    : normalizeFontScale(brandKit.fontScale);
+  const fitMode = Boolean(slide.fitToSlide);
   const fs = (px: number) => (compact ? undefined : `${Math.round(px * fontScale * 10) / 10}px`);
-  const canEdit = Boolean(editable && !compact && onUpdateSlide);
+  const moveActive = Boolean(editable && !compact && interactionMode === 'move' && onUpdateSlide);
+  const canEdit = Boolean(editable && !compact && onUpdateSlide && !moveActive);
   const [editingStackedOpt, setEditingStackedOpt] = useState<'A' | 'B' | 'C' | 'D' | null>(null);
+
+  const commitRegionOffset = (regionId: string, next: RegionOffset) => {
+    if (!onUpdateSlide) return;
+    const prevMap = { ...(slide.elementOffsets || {}) };
+    if (Math.abs(next.dx) < 0.05 && Math.abs(next.dy) < 0.05) {
+      delete prevMap[regionId];
+    } else {
+      prevMap[regionId] = next;
+    }
+    onUpdateSlide({
+      elementOffsets: Object.keys(prevMap).length > 0 ? prevMap : undefined,
+    });
+  };
+
+  const regionProps = (id: string, label: string) => ({
+    id,
+    label,
+    offsets: compact ? undefined : slide.elementOffsets,
+    moveMode: moveActive,
+    selectedId: selectedElementId ?? null,
+    onSelect: onSelectElement,
+    onCommitOffset: commitRegionOffset,
+  });
 
   const patchOptionList = (
     field: 'options' | 'optionsHi',
@@ -471,6 +505,13 @@ export default function SlideCanvas({
 
   return (
     <div
+      onClick={
+        moveActive
+          ? () => {
+              onSelectElement?.(null);
+            }
+          : undefined
+      }
       className={`slide-canvas-root relative aspect-[16/9] w-full overflow-hidden select-none flex flex-col justify-between ${scaleClass}`}
       style={{
         backgroundColor: theme.bg,
@@ -506,7 +547,7 @@ export default function SlideCanvas({
       >
         {/* Layout A: Cover / Title */}
         {slide.layout === 'title' && (
-          <div className="flex flex-col justify-center h-full max-w-[82%]">
+          <MovableRegion {...regionProps('hero', 'Title Block')} className="flex flex-col justify-center h-full max-w-[82%]">
             <div className={`flex items-center ${compact ? 'gap-1.5 mb-1.5' : 'gap-4 mb-5'}`}>
               {logoDataUrl && (
                 <img
@@ -578,12 +619,12 @@ export default function SlideCanvas({
                 ))}
               </div>
             )}
-          </div>
+          </MovableRegion>
         )}
 
         {/* Layout B: Section Divider */}
         {slide.layout === 'section' && (
-          <div className="flex flex-col items-center justify-center text-center h-full px-6">
+          <MovableRegion {...regionProps('hero', 'Section Block')} className="flex flex-col items-center justify-center text-center h-full px-6">
             {theme.isBookend && (
               <div
                 className={compact ? 'mb-1.5 h-[2px] w-5' : 'mb-5 h-[3.5px] w-12 rounded-full'}
@@ -633,12 +674,12 @@ export default function SlideCanvas({
                 style={{ color: theme.textMuted, fontSize: fs(17) }}
               />
             )}
-          </div>
+          </MovableRegion>
         )}
 
         {/* Layout L: Closing / Thank You */}
         {slide.layout === 'closing' && (
-          <div className="flex flex-col items-center justify-center text-center h-full px-6">
+          <MovableRegion {...regionProps('hero', 'Closing Block')} className="flex flex-col items-center justify-center text-center h-full px-6">
             <div
               className={compact ? 'mb-2 h-[2px] w-5' : 'mb-6 h-[3.5px] w-12 rounded-full'}
               style={{ backgroundColor: theme.slideAccent }}
@@ -674,28 +715,30 @@ export default function SlideCanvas({
                 style={{ color: theme.textMuted, fontSize: fs(17) }}
               />
             )}
-          </div>
+          </MovableRegion>
         )}
 
         {/* Layout D: Two-Column Split (45 / 55) */}
         {slide.layout === 'two-column' && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || undefined}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
+            <MovableRegion {...regionProps('header', 'Header & Title')}>
+              <SlideHeader
+                kicker={slide.kicker || undefined}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
 
             <div
               className={`grid grid-cols-12 items-stretch flex-1 min-h-0 ${
@@ -703,7 +746,8 @@ export default function SlideCanvas({
               }`}
             >
               {/* Left 5-col feature panel */}
-              <div
+              <MovableRegion
+                {...regionProps('left', 'Left Feature Card')}
                 className={`col-span-5 flex flex-col justify-center overflow-hidden ${
                   compact ? 'rounded p-1.5' : 'rounded-2xl p-6'
                 }`}
@@ -796,10 +840,10 @@ export default function SlideCanvas({
                     style={{ fontSize: fs(13.5) }}
                   />
                 )}
-              </div>
+              </MovableRegion>
 
               {/* Right 7-col content column */}
-              <div className="col-span-7 flex flex-col justify-center min-w-0 overflow-hidden">
+              <MovableRegion {...regionProps('right', 'Right Notes Column')} className="col-span-7 flex flex-col justify-center min-w-0 overflow-hidden">
                 {slide.rightHeading && (
                   <InlineEditText
                     as="h4"
@@ -829,8 +873,8 @@ export default function SlideCanvas({
                     style={{ color: theme.text, fontSize: fs(14) }}
                   />
                 )}
-                <ul className={compact ? 'space-y-0.5' : 'space-y-2.5'}>
-                  {(slide.bullets || []).slice(0, compact ? 3 : 5).map((b, i) => (
+                <ul className={compact ? 'space-y-0.5' : fitMode ? 'space-y-1.5' : 'space-y-2.5'}>
+                  {(slide.bullets || []).slice(0, compact ? 3 : fitMode ? 12 : 5).map((b, i) => (
                     <li
                       key={i}
                       className={`flex items-start ${
@@ -859,7 +903,7 @@ export default function SlideCanvas({
                     </li>
                   ))}
                 </ul>
-              </div>
+              </MovableRegion>
             </div>
           </div>
         )}
@@ -867,28 +911,31 @@ export default function SlideCanvas({
         {/* Layout E: Three-Card Grid */}
         {slide.layout === 'card-grid-3' && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || undefined}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
-            <div
+            <MovableRegion {...regionProps('header', 'Header & Title')}>
+              <SlideHeader
+                kicker={slide.kicker || undefined}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
+            <MovableRegion
+              {...regionProps('cards', 'Card Grid')}
               className={`grid grid-cols-3 items-stretch my-auto ${
                 compact ? 'gap-1.5 pt-1' : 'gap-5 pt-4 pb-2'
               }`}
             >
-              {(slide.cards || []).slice(0, 3).map((card, i) => {
+              {(slide.cards || []).slice(0, fitMode ? 6 : 3).map((card, i) => {
                 const cardAccent =
                   card.accent === 'secondary' ? palette.accent : palette.primary;
                 return (
@@ -951,35 +998,38 @@ export default function SlideCanvas({
                   </div>
                 );
               })}
-            </div>
+            </MovableRegion>
           </div>
         )}
 
         {/* Layout F: Four-Card Grid (2×2) */}
         {slide.layout === 'card-grid-4' && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || undefined}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
-            <div
+            <MovableRegion {...regionProps('header', 'Header & Title')}>
+              <SlideHeader
+                kicker={slide.kicker || undefined}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
+            <MovableRegion
+              {...regionProps('cards', 'Card Grid')}
               className={`grid grid-cols-2 items-stretch my-auto ${
                 compact ? 'gap-1 pt-1' : 'gap-4 pt-4 pb-1'
               }`}
             >
-              {(slide.cards || []).slice(0, 4).map((card, i) => {
+              {(slide.cards || []).slice(0, fitMode ? 8 : 4).map((card, i) => {
                 const cardAccent =
                   card.accent === 'secondary' ? palette.accent : palette.primary;
                 return (
@@ -1048,31 +1098,33 @@ export default function SlideCanvas({
                   </div>
                 );
               })}
-            </div>
+            </MovableRegion>
           </div>
         )}
 
         {/* Layout G: Table / Data */}
         {slide.layout === 'table' && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || undefined}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
+            <MovableRegion {...regionProps('header', 'Header & Title')}>
+              <SlideHeader
+                kicker={slide.kicker || undefined}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
 
-            <div className={`w-full my-auto ${compact ? 'pt-1' : 'pt-4'}`}>
+            <MovableRegion {...regionProps('table', 'Table')} className={`w-full my-auto ${compact ? 'pt-1' : 'pt-4'}`}>
               <div
                 className={`overflow-hidden border ${compact ? 'rounded' : 'rounded-xl'}`}
                 style={{ borderColor: theme.surfaceBorder }}
@@ -1112,7 +1164,7 @@ export default function SlideCanvas({
                     </tr>
                   </thead>
                   <tbody>
-                    {(slide.tableRows || []).slice(0, compact ? 4 : 7).map((row, rIdx) => (
+                    {(slide.tableRows || []).slice(0, compact ? 4 : fitMode ? 18 : 7).map((row, rIdx) => (
                       <tr
                         key={rIdx}
                         style={{
@@ -1126,7 +1178,7 @@ export default function SlideCanvas({
                             className={
                               compact
                                 ? 'px-1.5 py-0.5 text-[5px] truncate'
-                                : `px-5 py-2.5 leading-snug ${cIdx === 0 ? 'font-semibold' : ''}`
+                                : `${fitMode ? 'px-3.5 py-1.5' : 'px-5 py-2.5'} leading-snug ${cIdx === 0 ? 'font-semibold' : ''}`
                             }
                             style={{
                               color: cIdx === 0 && !compact ? palette.primary : theme.text,
@@ -1160,30 +1212,32 @@ export default function SlideCanvas({
                   {slide.tableNote}
                 </p>
               )}
-            </div>
+            </MovableRegion>
           </div>
         )}
 
         {/* Chart / Graph Layout */}
         {slide.layout === 'chart' && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || 'Data Visual'}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
-            <div className={`w-full my-auto ${compact ? 'pt-1' : 'pt-4'}`}>
+            <MovableRegion {...regionProps('header', 'Header & Title')}>
+              <SlideHeader
+                kicker={slide.kicker || 'Data Visual'}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
+            <MovableRegion {...regionProps('chart', 'Chart Visual')} className={`w-full my-auto ${compact ? 'pt-1' : 'pt-4'}`}>
               <SlideChartView
                 chart={
                   slide.chartData || {
@@ -1210,7 +1264,7 @@ export default function SlideCanvas({
                   {slide.chartData.sourceNote}
                 </p>
               )}
-            </div>
+            </MovableRegion>
           </div>
         )}
 
@@ -1223,10 +1277,11 @@ export default function SlideCanvas({
                 { label: 'Phase 2', title: 'Development', body: 'Key milestone or transformation.' },
                 { label: 'Phase 3', title: 'Outcome', body: 'Final impact and exam takeaway.' },
               ]
-          ).slice(0, compact ? 4 : 5);
+          ).slice(0, compact ? 4 : fitMode ? 8 : 5);
           return (
             <div className="flex flex-col h-full justify-between">
-              <SlideHeader
+              <MovableRegion {...regionProps('header', 'Header & Title')}>
+                <SlideHeader
                 kicker={slide.kicker || 'Timeline'}
                 title={slide.title}
                 subtitle={slide.subtitle}
@@ -1242,7 +1297,8 @@ export default function SlideCanvas({
                 editable={canEdit}
                 onUpdateSlide={onUpdateSlide}
               />
-              <div className={`relative w-full my-auto ${compact ? 'pt-2' : 'pt-8 pb-2'}`}>
+              </MovableRegion>
+              <MovableRegion {...regionProps('timeline', 'Timeline Track')} className={`relative w-full my-auto ${compact ? 'pt-2' : 'pt-8 pb-2'}`}>
                 {/* Horizontal connector line */}
                 <div
                   className={compact ? 'absolute left-2 right-2 top-[13px] h-[1.5px]' : 'absolute left-6 right-6 top-[56px] h-[3px] rounded-full'}
@@ -1318,9 +1374,10 @@ export default function SlideCanvas({
                     );
                   })}
                 </div>
-              </div>
+              </MovableRegion>
               {slide.callout && !compact && (
-                <div
+                <MovableRegion
+                  {...regionProps('callout', 'Callout Box')}
                   className="px-4 py-2 rounded-xl border font-medium shrink-0"
                   style={{
                     backgroundColor: theme.calloutBg,
@@ -1337,7 +1394,7 @@ export default function SlideCanvas({
                     ariaLabel="Callout note"
                     onChange={(next) => onUpdateSlide?.({ callout: next })}
                   />
-                </div>
+                </MovableRegion>
               )}
             </div>
           );
@@ -1352,27 +1409,29 @@ export default function SlideCanvas({
                 { value: '3×10⁸', label: 'Speed of Light', detail: 'Meters per second in vacuum' },
                 { value: '6.02×10²³', label: 'Avogadro No.', detail: 'Particles per mole' },
               ]
-          ).slice(0, 4);
-          const cols = stats.length === 4 ? 'grid-cols-4' : stats.length === 2 ? 'grid-cols-2' : 'grid-cols-3';
+          ).slice(0, fitMode ? 6 : 4);
+          const cols = stats.length >= 4 ? 'grid-cols-4' : stats.length === 2 ? 'grid-cols-2' : 'grid-cols-3';
           return (
             <div className="flex flex-col h-full justify-between">
-              <SlideHeader
-                kicker={slide.kicker || 'Key Figures'}
-                title={slide.title}
-                subtitle={slide.subtitle}
-                accentColor={theme.slideAccent}
-                textColor={theme.text}
-                mutedColor={theme.textMuted}
-                displayFont={theme.displayFont}
-                logoDataUrl={logoDataUrl}
-                instituteName={instituteName}
-                showAccentRule={slide.showAccentRule}
-                compact={compact}
-                fontScale={fontScale}
-                editable={canEdit}
-                onUpdateSlide={onUpdateSlide}
-              />
-              <div className={`grid ${cols} items-stretch my-auto ${compact ? 'gap-1 pt-1' : 'gap-5 pt-4 pb-2'}`}>
+              <MovableRegion {...regionProps('header', 'Header & Title')}>
+                <SlideHeader
+                  kicker={slide.kicker || 'Key Figures'}
+                  title={slide.title}
+                  subtitle={slide.subtitle}
+                  accentColor={theme.slideAccent}
+                  textColor={theme.text}
+                  mutedColor={theme.textMuted}
+                  displayFont={theme.displayFont}
+                  logoDataUrl={logoDataUrl}
+                  instituteName={instituteName}
+                  showAccentRule={slide.showAccentRule}
+                  compact={compact}
+                  fontScale={fontScale}
+                  editable={canEdit}
+                  onUpdateSlide={onUpdateSlide}
+                />
+              </MovableRegion>
+              <MovableRegion {...regionProps('kpi', 'KPI Cards')} className={`grid ${cols} items-stretch my-auto ${compact ? 'gap-1 pt-1' : 'gap-5 pt-4 pb-2'}`}>
                 {stats.map((st, idx) => {
                   const accentCol = idx % 2 === 0 ? theme.slideAccent : theme.secondaryAccent;
                   return (
@@ -1443,9 +1502,10 @@ export default function SlideCanvas({
                     </div>
                   );
                 })}
-              </div>
+              </MovableRegion>
               {slide.callout && !compact && (
-                <div
+                <MovableRegion
+                  {...regionProps('callout', 'Callout Box')}
                   className="px-4 py-2 rounded-xl border font-medium shrink-0"
                   style={{
                     backgroundColor: theme.calloutBg,
@@ -1462,7 +1522,7 @@ export default function SlideCanvas({
                     ariaLabel="Callout note"
                     onChange={(next) => onUpdateSlide?.({ callout: next })}
                   />
-                </div>
+                </MovableRegion>
               )}
             </div>
           );
@@ -1477,26 +1537,28 @@ export default function SlideCanvas({
                 { badge: '2', title: 'Process', detail: 'Apply rule or formula cleanly' },
                 { badge: '3', title: 'Output', detail: 'Verify unit and final answer' },
               ]
-          ).slice(0, compact ? 4 : 5);
+          ).slice(0, compact ? 4 : fitMode ? 8 : 5);
           return (
             <div className="flex flex-col h-full justify-between">
-              <SlideHeader
-                kicker={slide.kicker || 'Process Flow'}
-                title={slide.title}
-                subtitle={slide.subtitle}
-                accentColor={theme.slideAccent}
-                textColor={theme.text}
-                mutedColor={theme.textMuted}
-                displayFont={theme.displayFont}
-                logoDataUrl={logoDataUrl}
-                instituteName={instituteName}
-                showAccentRule={slide.showAccentRule}
-                compact={compact}
-                fontScale={fontScale}
-                editable={canEdit}
-                onUpdateSlide={onUpdateSlide}
-              />
-              <div className={`flex items-stretch justify-between w-full my-auto ${compact ? 'gap-0.5 pt-1' : 'gap-2.5 pt-4 pb-2'}`}>
+              <MovableRegion {...regionProps('header', 'Header & Title')}>
+                <SlideHeader
+                  kicker={slide.kicker || 'Process Flow'}
+                  title={slide.title}
+                  subtitle={slide.subtitle}
+                  accentColor={theme.slideAccent}
+                  textColor={theme.text}
+                  mutedColor={theme.textMuted}
+                  displayFont={theme.displayFont}
+                  logoDataUrl={logoDataUrl}
+                  instituteName={instituteName}
+                  showAccentRule={slide.showAccentRule}
+                  compact={compact}
+                  fontScale={fontScale}
+                  editable={canEdit}
+                  onUpdateSlide={onUpdateSlide}
+                />
+              </MovableRegion>
+              <MovableRegion {...regionProps('flow', 'Process Flow')} className={`flex items-stretch justify-between w-full my-auto ${compact ? 'gap-0.5 pt-1' : 'gap-2.5 pt-4 pb-2'}`}>
                 {steps.map((st, idx) => {
                   const accentCol = idx % 2 === 0 ? theme.slideAccent : theme.secondaryAccent;
                   return (
@@ -1558,9 +1620,10 @@ export default function SlideCanvas({
                     </div>
                   );
                 })}
-              </div>
+              </MovableRegion>
               {slide.callout && !compact && (
-                <div
+                <MovableRegion
+                  {...regionProps('callout', 'Callout Box')}
                   className="px-4 py-2 rounded-xl border font-medium shrink-0"
                   style={{
                     backgroundColor: theme.calloutBg,
@@ -1577,7 +1640,7 @@ export default function SlideCanvas({
                     ariaLabel="Callout note"
                     onChange={(next) => onUpdateSlide?.({ callout: next })}
                   />
-                </div>
+                </MovableRegion>
               )}
             </div>
           );
@@ -1620,7 +1683,7 @@ export default function SlideCanvas({
             slide.mindmapData && slide.mindmapData.branches && slide.mindmapData.branches.length > 0
               ? slide.mindmapData
               : fallbackMm;
-          const branches = mm.branches.slice(0, compact ? 4 : 6);
+          const branches = mm.branches.slice(0, compact ? 4 : fitMode ? 8 : 6);
           const isTree = mm.style === 'tree';
           const updateMindmap = (patch: Partial<typeof mm>) => {
             onUpdateSlide?.({ mindmapData: { ...mm, ...patch } });
@@ -1636,24 +1699,29 @@ export default function SlideCanvas({
             const xCenters = branches.map((_, i) => ((i + 0.5) / count) * 1000);
             return (
               <div className="flex flex-col h-full justify-between">
-                <SlideHeader
-                  kicker={slide.kicker || 'Concept Tree'}
-                  title={slide.title}
-                  subtitle={slide.subtitle}
-                  accentColor={theme.slideAccent}
-                  textColor={theme.text}
-                  mutedColor={theme.textMuted}
-                  displayFont={theme.displayFont}
-                  logoDataUrl={logoDataUrl}
-                  instituteName={instituteName}
-                  showAccentRule={slide.showAccentRule}
-                  compact={compact}
-                  fontScale={fontScale}
-                  editable={canEdit}
-                  onUpdateSlide={onUpdateSlide}
-                />
+                <MovableRegion {...regionProps('header', 'Header')}>
+                  <SlideHeader
+                    kicker={slide.kicker || 'Concept Tree'}
+                    title={slide.title}
+                    subtitle={slide.subtitle}
+                    accentColor={theme.slideAccent}
+                    textColor={theme.text}
+                    mutedColor={theme.textMuted}
+                    displayFont={theme.displayFont}
+                    logoDataUrl={logoDataUrl}
+                    instituteName={instituteName}
+                    showAccentRule={slide.showAccentRule}
+                    compact={compact}
+                    fontScale={fontScale}
+                    editable={canEdit}
+                    onUpdateSlide={onUpdateSlide}
+                  />
+                </MovableRegion>
 
-                <div className={`flex-1 min-h-0 flex flex-col justify-center ${compact ? 'my-0.5' : 'my-2'}`}>
+                <MovableRegion
+                  {...regionProps('mindmap', 'Concept Tree')}
+                  className={`flex-1 min-h-0 flex flex-col justify-center ${compact ? 'my-0.5' : 'my-2'}`}
+                >
                   {/* Top Root Node */}
                   <div className="flex justify-center shrink-0">
                     <div
@@ -1779,7 +1847,7 @@ export default function SlideCanvas({
                           )}
                           {!compact && br.children && br.children.length > 0 && (
                             <ul className="space-y-1 mt-0.5 border-t pt-1.5" style={{ borderColor: theme.surfaceBorder }}>
-                              {br.children.slice(0, 5).map((child, cIdx) => (
+                              {br.children.slice(0, fitMode ? 8 : 5).map((child, cIdx) => (
                                 <li
                                   key={cIdx}
                                   className="flex items-start gap-1.5 leading-snug"
@@ -1810,7 +1878,7 @@ export default function SlideCanvas({
                       );
                     })}
                   </div>
-                </div>
+                </MovableRegion>
               </div>
             );
           }
@@ -1868,7 +1936,7 @@ export default function SlideCanvas({
                 )}
                 {!compact && br.children && br.children.length > 0 && (
                   <ul className="space-y-0.5 mt-1 pl-3.5">
-                    {br.children.slice(0, 4).map((child, cIdx) => (
+                    {br.children.slice(0, fitMode ? 7 : 4).map((child, cIdx) => (
                       <li
                         key={cIdx}
                         className="flex items-start gap-1.5 leading-snug"
@@ -1898,24 +1966,29 @@ export default function SlideCanvas({
 
           return (
             <div className="flex flex-col h-full justify-between">
-              <SlideHeader
-                kicker={slide.kicker || 'Mind Map'}
-                title={slide.title}
-                subtitle={slide.subtitle}
-                accentColor={theme.slideAccent}
-                textColor={theme.text}
-                mutedColor={theme.textMuted}
-                displayFont={theme.displayFont}
-                logoDataUrl={logoDataUrl}
-                instituteName={instituteName}
-                showAccentRule={slide.showAccentRule}
-                compact={compact}
-                fontScale={fontScale}
-                editable={canEdit}
-                onUpdateSlide={onUpdateSlide}
-              />
+              <MovableRegion {...regionProps('header', 'Header')}>
+                <SlideHeader
+                  kicker={slide.kicker || 'Mind Map'}
+                  title={slide.title}
+                  subtitle={slide.subtitle}
+                  accentColor={theme.slideAccent}
+                  textColor={theme.text}
+                  mutedColor={theme.textMuted}
+                  displayFont={theme.displayFont}
+                  logoDataUrl={logoDataUrl}
+                  instituteName={instituteName}
+                  showAccentRule={slide.showAccentRule}
+                  compact={compact}
+                  fontScale={fontScale}
+                  editable={canEdit}
+                  onUpdateSlide={onUpdateSlide}
+                />
+              </MovableRegion>
 
-              <div className={`relative flex-1 min-h-0 flex items-stretch justify-between ${compact ? 'gap-1 my-0.5' : 'gap-4 my-2'}`}>
+              <MovableRegion
+                {...regionProps('mindmap', 'Mind Map Diagram')}
+                className={`relative flex-1 min-h-0 flex items-stretch justify-between ${compact ? 'gap-1 my-0.5' : 'gap-4 my-2'}`}
+              >
                 {/* Curved Bézier Spokes */}
                 <svg
                   viewBox="0 0 1000 500"
@@ -2007,7 +2080,7 @@ export default function SlideCanvas({
                 <div className={`relative z-10 w-[33%] flex flex-col justify-around ${compact ? 'gap-0.5' : 'gap-2'}`}>
                   {rightBranches.map(({ b, idx }) => renderBranchCard(b, idx))}
                 </div>
-              </div>
+              </MovableRegion>
             </div>
           );
         })()}
@@ -2015,29 +2088,34 @@ export default function SlideCanvas({
         {/* Layout H: Image + Text */}
         {slide.layout === 'image-text' && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || undefined}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
+            <MovableRegion {...regionProps('header', 'Header')}>
+              <SlideHeader
+                kicker={slide.kicker || undefined}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
 
             <div
               className={`grid grid-cols-12 items-center flex-1 ${
                 compact ? 'gap-1.5 mt-1' : 'gap-7 mt-4'
               }`}
             >
-              <div className="col-span-6 h-full flex flex-col justify-center">
+              <MovableRegion
+                {...regionProps('image', 'Image Frame')}
+                className="col-span-6 h-full flex flex-col justify-center"
+              >
                 <div
                   className={`relative overflow-hidden border flex flex-col items-center justify-center text-center ${
                     compact ? 'h-16 rounded' : 'h-[245px] md:h-[268px] rounded-2xl'
@@ -2073,9 +2151,12 @@ export default function SlideCanvas({
                     {slide.imageCaption}
                   </p>
                 )}
-              </div>
+              </MovableRegion>
 
-              <div className="col-span-6 flex flex-col justify-center min-w-0">
+              <MovableRegion
+                {...regionProps('right', 'Right Column')}
+                className="col-span-6 flex flex-col justify-center min-w-0"
+              >
                 {slide.rightHeading && (
                   <InlineEditText
                     as="h4"
@@ -2106,8 +2187,8 @@ export default function SlideCanvas({
                     style={{ color: theme.textMuted, fontSize: fs(13.5) }}
                   />
                 )}
-                <ul className={compact ? 'space-y-0.5' : 'space-y-2'}>
-                  {(slide.bullets || []).slice(0, compact ? 3 : 4).map((b, i) => (
+                <ul className={compact ? 'space-y-0.5' : fitMode ? 'space-y-1' : 'space-y-2'}>
+                  {(slide.bullets || []).slice(0, compact ? 3 : fitMode ? 12 : 4).map((b, i) => (
                     <li
                       key={i}
                       className={`flex items-start ${
@@ -2137,14 +2218,17 @@ export default function SlideCanvas({
                     </li>
                   ))}
                 </ul>
-              </div>
+              </MovableRegion>
             </div>
           </div>
         )}
 
         {/* Layout I: Quote / Key Takeaway */}
         {slide.layout === 'quote' && (
-          <div className="flex flex-col justify-center h-full max-w-[84%] mx-auto text-center items-center">
+          <MovableRegion
+            {...regionProps('quote', 'Quote Block')}
+            className="flex flex-col justify-center h-full max-w-[84%] mx-auto text-center items-center"
+          >
             <div
               className={`font-serif leading-none select-none ${
                 compact ? 'text-[14px] mb-0.5' : 'text-6xl md:text-7xl mb-3'
@@ -2187,28 +2271,30 @@ export default function SlideCanvas({
                 style={{ color: theme.textMuted, fontSize: fs(13.5) }}
               />
             )}
-          </div>
+          </MovableRegion>
         )}
 
         {/* Layout J: Comparison */}
         {slide.layout === 'comparison' && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || undefined}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
+            <MovableRegion {...regionProps('header', 'Header')}>
+              <SlideHeader
+                kicker={slide.kicker || undefined}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
 
             <div
               className={`grid grid-cols-2 items-stretch my-auto ${
@@ -2219,8 +2305,9 @@ export default function SlideCanvas({
                 { side: slide.comparisonLeft, color: palette.primary },
                 { side: slide.comparisonRight, color: palette.accent },
               ].map(({ side, color }, sIdx) => (
-                <div
+                <MovableRegion
                   key={sIdx}
+                  {...regionProps(sIdx === 0 ? 'left' : 'right', sIdx === 0 ? 'Left Column' : 'Right Column')}
                   className={`border flex flex-col justify-start ${
                     compact ? 'rounded p-1.5' : 'rounded-2xl p-6 min-h-[210px]'
                   }`}
@@ -2248,8 +2335,8 @@ export default function SlideCanvas({
                     }`}
                     style={{ color, fontFamily: theme.displayFont, fontSize: fs(19) }}
                   />
-                  <ul className={compact ? 'space-y-0.5' : 'space-y-2.5'}>
-                    {(side?.items || []).slice(0, compact ? 3 : 5).map((item, iIdx) => (
+                  <ul className={compact ? 'space-y-0.5' : fitMode ? 'space-y-1.5' : 'space-y-2.5'}>
+                    {(side?.items || []).slice(0, compact ? 3 : fitMode ? 12 : 5).map((item, iIdx) => (
                       <li
                         key={iIdx}
                         className={`flex items-start ${
@@ -2282,7 +2369,7 @@ export default function SlideCanvas({
                       </li>
                     ))}
                   </ul>
-                </div>
+                </MovableRegion>
               ))}
             </div>
           </div>
@@ -2291,23 +2378,28 @@ export default function SlideCanvas({
         {/* Layout K: Full-Slide Visual */}
         {slide.layout === 'visual' && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || undefined}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
-            <div className={`flex-1 flex flex-col justify-center ${compact ? 'mt-1' : 'mt-4'}`}>
+            <MovableRegion {...regionProps('header', 'Header')}>
+              <SlideHeader
+                kicker={slide.kicker || undefined}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
+            <MovableRegion
+              {...regionProps('image', 'Visual Frame')}
+              className={`flex-1 flex flex-col justify-center ${compact ? 'mt-1' : 'mt-4'}`}
+            >
               <div
                 className={`w-full overflow-hidden border flex flex-col items-center justify-center text-center ${
                   compact ? 'h-16 rounded' : 'flex-1 max-h-[300px] rounded-2xl'
@@ -2346,14 +2438,17 @@ export default function SlideCanvas({
                   {slide.imageCaption}
                 </p>
               )}
-            </div>
+            </MovableRegion>
           </div>
         )}
 
         {/* MCQ Practice Layout */}
         {slide.layout === 'mcq' && (
           <div className="flex flex-col h-full justify-between">
-            <div className="flex items-start justify-between gap-3">
+            <MovableRegion
+              {...regionProps('header', 'Question Header')}
+              className="flex items-start justify-between gap-3"
+            >
               <div className="min-w-0">
                 <div
                   className={`font-semibold tabular-nums ${
@@ -2402,13 +2497,14 @@ export default function SlideCanvas({
                   className="h-9 w-9 object-contain shrink-0 opacity-90"
                 />
               )}
-            </div>
+            </MovableRegion>
 
             {(() => {
               const resolved = getResolvedMcq(slide);
               return (
                 <>
-                  <div
+                  <MovableRegion
+                    {...regionProps('question', 'Question Stem')}
                     className={`rounded-xl border ${
                       compact ? 'px-2 py-1 my-1' : 'px-5 py-3.5 my-3'
                     }`}
@@ -2428,10 +2524,13 @@ export default function SlideCanvas({
                       className={compact ? 'text-[6.5px] line-clamp-2' : 'leading-snug font-medium whitespace-pre-line'}
                       style={{ color: theme.text, fontSize: fs(16.5) }}
                     />
-                  </div>
+                  </MovableRegion>
 
                   {resolved.options.length > 0 ? (
-                    <div className={`grid grid-cols-2 ${compact ? 'gap-1' : 'gap-3'}`}>
+                    <MovableRegion
+                      {...regionProps('options', 'Answer Options')}
+                      className={`grid grid-cols-2 ${compact ? 'gap-1' : 'gap-3'}`}
+                    >
                       {resolved.options.map((opt) => {
                         const isCorrect = showAnswer && slide.correctAnswer === opt.label;
                         return (
@@ -2472,9 +2571,10 @@ export default function SlideCanvas({
                           </div>
                         );
                       })}
-                    </div>
+                    </MovableRegion>
                   ) : !compact ? (
-                    <div
+                    <MovableRegion
+                      {...regionProps('options', 'Answer Options')}
                       className="rounded-xl border border-dashed px-4 py-3 text-center"
                       style={{
                         borderColor: theme.surfaceBorder,
@@ -2483,11 +2583,12 @@ export default function SlideCanvas({
                       }}
                     >
                       Options were not detected for this question — add options A–D in Slide Studio.
-                    </div>
+                    </MovableRegion>
                   ) : null}
 
                   {showAnswer && (slide.correctAnswer || slide.explanation) && !compact && (
-                    <div
+                    <MovableRegion
+                      {...regionProps('explanation', 'Answer & Explanation')}
                       className="mt-3 px-4 py-2.5 rounded-xl border leading-snug"
                       style={{
                         backgroundColor: theme.calloutBg,
@@ -2518,7 +2619,7 @@ export default function SlideCanvas({
                           opacity: theme.calloutIsDark ? 0.92 : 1,
                         }}
                       />
-                    </div>
+                    </MovableRegion>
                   )}
                 </>
               );
@@ -2539,7 +2640,10 @@ export default function SlideCanvas({
           const optBase = score < 200 ? 12 : score < 340 ? 11 : 10;
           return (
           <div className="flex flex-col h-full min-h-0 justify-between">
-            <div className="flex items-start justify-between gap-3 shrink-0">
+            <MovableRegion
+              {...regionProps('header', 'Question Header')}
+              className="flex items-start justify-between gap-3 shrink-0"
+            >
               <div className="min-w-0 flex-1">
                 <div
                   className={`font-semibold tabular-nums ${
@@ -2592,7 +2696,7 @@ export default function SlideCanvas({
                   className="h-8 w-8 object-contain shrink-0 opacity-90"
                 />
               )}
-            </div>
+            </MovableRegion>
 
             {/* 50/50 Split: Hindi Left | English Right */}
             <div
@@ -2601,7 +2705,8 @@ export default function SlideCanvas({
               }`}
             >
               {/* Left Column — Hindi */}
-              <div
+              <MovableRegion
+                {...regionProps('left', 'Hindi Column')}
                 className={`flex flex-col min-w-0 min-h-0 overflow-hidden ${
                   compact ? 'pr-1 border-r' : 'pr-4 border-r'
                 }`}
@@ -2677,10 +2782,11 @@ export default function SlideCanvas({
                     );
                   })}
                 </div>
-              </div>
+              </MovableRegion>
 
               {/* Right Column — English */}
-              <div
+              <MovableRegion
+                {...regionProps('right', 'English Column')}
                 className={`flex flex-col min-w-0 min-h-0 overflow-hidden ${compact ? 'pl-1' : 'pl-4'}`}
               >
                 <div
@@ -2753,11 +2859,12 @@ export default function SlideCanvas({
                     );
                   })}
                 </div>
-              </div>
+              </MovableRegion>
             </div>
 
             {/* Bottom Explanation / Live Board Work Area */}
-            <div
+            <MovableRegion
+              {...regionProps('explanation', 'Solving Space')}
               className={`rounded-xl border border-dashed shrink-0 flex flex-col justify-between ${
                 compact ? 'px-1.5 py-1 h-[14px]' : 'px-4 py-2 min-h-[68px] md:min-h-[82px]'
               }`}
@@ -2834,7 +2941,7 @@ export default function SlideCanvas({
                   </div>
                 </>
               )}
-            </div>
+            </MovableRegion>
           </div>
           );
         })()}
@@ -2870,7 +2977,10 @@ export default function SlideCanvas({
           return (
             <div className={`flex flex-col h-full min-h-0 ${compactGap ? 'gap-1.5' : 'gap-2 md:gap-2.5'}`}>
               {/* Header: Kicker + Question (Hindi FIRST, English BELOW) */}
-              <div className="flex items-start justify-between gap-3 shrink-0">
+              <MovableRegion
+                {...regionProps('question', 'Bilingual Question')}
+                className="flex items-start justify-between gap-3 shrink-0"
+              >
                 <div className="min-w-0 flex-1 space-y-1">
                   <div
                     className={`font-bold tabular-nums ${
@@ -2930,11 +3040,14 @@ export default function SlideCanvas({
                     className="h-8 w-8 object-contain shrink-0 opacity-90"
                   />
                 )}
-              </div>
+              </MovableRegion>
 
               {/* Options: (A), (B), (C), (D) one after another, each option inline HI / EN */}
               {hasAnyOptions ? (
-                <div className={`flex flex-col shrink-0 ${compact ? 'gap-0.5' : compactGap ? 'gap-1' : 'gap-1.5'}`}>
+                <MovableRegion
+                  {...regionProps('options', 'Options (A)-(D)')}
+                  className={`flex flex-col shrink-0 ${compact ? 'gap-0.5' : compactGap ? 'gap-1' : 'gap-1.5'}`}
+                >
                   {labels.map((lbl) => {
                     const hiRaw = resolvedHi.optionsHi.find((o) => o.label === lbl)?.text || '';
                     const enRaw = resolvedEn.options.find((o) => o.label === lbl)?.text || '';
@@ -3042,18 +3155,20 @@ export default function SlideCanvas({
                       </div>
                     );
                   })}
-                </div>
+                </MovableRegion>
               ) : !compact ? (
-                <div
+                <MovableRegion
+                  {...regionProps('options', 'Options (A)-(D)')}
                   className="rounded-lg border border-dashed px-3 py-2 shrink-0"
                   style={{ borderColor: theme.surfaceBorder, color: theme.textMuted, fontSize: fs(12.5) }}
                 >
                   Options missing — add options A–D in Slide Studio.
-                </div>
+                </MovableRegion>
               ) : null}
 
               {/* Large open solving box matching classroom board screenshot */}
-              <div
+              <MovableRegion
+                {...regionProps('explanation', 'Solving Space')}
                 className={`flex-1 min-h-[44px] rounded-md border flex flex-col justify-start overflow-hidden ${
                   compact ? 'px-1.5 py-1' : 'px-4 py-2'
                 }`}
@@ -3090,7 +3205,7 @@ export default function SlideCanvas({
                     हल / Solving Space
                   </span>
                 )}
-              </div>
+              </MovableRegion>
             </div>
           );
         })()}
@@ -3098,24 +3213,27 @@ export default function SlideCanvas({
         {/* Formula Highlight Layout */}
         {slide.layout === 'formula' && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || 'Key Formula'}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
+            <MovableRegion {...regionProps('header', 'Header')}>
+              <SlideHeader
+                kicker={slide.kicker || 'Key Formula'}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
 
-            <div
+            <MovableRegion
+              {...regionProps('formula', 'Formula Box')}
               className={`rounded-2xl border flex flex-col items-center justify-center text-center ${
                 compact ? 'px-2 py-1.5 my-1' : 'px-6 py-5 my-4'
               }`}
@@ -3150,40 +3268,42 @@ export default function SlideCanvas({
                   {slide.formulaCaption}
                 </p>
               )}
-            </div>
+            </MovableRegion>
 
             {slide.bullets && slide.bullets.length > 0 && (
-              <ul className={compact ? 'space-y-0.5' : 'space-y-2.5'}>
-                {slide.bullets.slice(0, compact ? 3 : 5).map((b, i) => (
-                  <li
-                    key={i}
-                    className={`flex items-start ${
-                      compact ? 'gap-1 text-[5.8px]' : 'gap-3'
-                    }`}
-                    style={{ color: theme.text, fontSize: fs(14.5) }}
-                  >
-                    <span
-                      className={`rounded-full shrink-0 ${
-                        compact ? 'h-1 w-1 mt-1' : 'h-1.5 w-1.5 mt-2'
+              <MovableRegion {...regionProps('bullets', 'Key Notes')}>
+                <ul className={compact ? 'space-y-0.5' : fitMode ? 'space-y-1.5' : 'space-y-2.5'}>
+                  {slide.bullets.slice(0, compact ? 3 : fitMode ? 12 : 5).map((b, i) => (
+                    <li
+                      key={i}
+                      className={`flex items-start ${
+                        compact ? 'gap-1 text-[5.8px]' : 'gap-3'
                       }`}
-                      style={{ backgroundColor: theme.slideAccent }}
-                    />
-                    <InlineEditText
-                      as="span"
-                      value={b}
-                      editable={canEdit}
-                      multiline
-                      ariaLabel={`Bullet ${i + 1}`}
-                      onChange={(next) => {
-                        const updated = [...(slide.bullets || [])];
-                        updated[i] = next;
-                        onUpdateSlide?.({ bullets: updated });
-                      }}
-                      className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
-                    />
-                  </li>
-                ))}
-              </ul>
+                      style={{ color: theme.text, fontSize: fs(14.5) }}
+                    >
+                      <span
+                        className={`rounded-full shrink-0 ${
+                          compact ? 'h-1 w-1 mt-1' : 'h-1.5 w-1.5 mt-2'
+                        }`}
+                        style={{ backgroundColor: theme.slideAccent }}
+                      />
+                      <InlineEditText
+                        as="span"
+                        value={b}
+                        editable={canEdit}
+                        multiline
+                        ariaLabel={`Bullet ${i + 1}`}
+                        onChange={(next) => {
+                          const updated = [...(slide.bullets || [])];
+                          updated[i] = next;
+                          onUpdateSlide?.({ bullets: updated });
+                        }}
+                        className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </MovableRegion>
             )}
           </div>
         )}
@@ -3191,25 +3311,30 @@ export default function SlideCanvas({
         {/* Worked Example Layout */}
         {slide.layout === 'worked-example' && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || 'Worked Example'}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
+            <MovableRegion {...regionProps('header', 'Header')}>
+              <SlideHeader
+                kicker={slide.kicker || 'Worked Example'}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
 
-            <div className={compact ? 'space-y-1 my-1' : 'space-y-2.5 my-3'}>
-              {(slide.steps || []).slice(0, compact ? 3 : 4).map((st, idx) => (
+            <MovableRegion
+              {...regionProps('steps', 'Solution Steps')}
+              className={compact ? 'space-y-1 my-1' : fitMode ? 'space-y-1.5 my-2' : 'space-y-2.5 my-3'}
+            >
+              {(slide.steps || []).slice(0, compact ? 3 : fitMode ? 8 : 4).map((st, idx) => (
                 <div
                   key={idx}
                   className={`rounded-xl border flex items-center justify-between gap-4 ${
@@ -3270,10 +3395,11 @@ export default function SlideCanvas({
                   )}
                 </div>
               ))}
-            </div>
+            </MovableRegion>
 
             {slide.callout && !compact && (
-              <div
+              <MovableRegion
+                {...regionProps('callout', 'Callout Box')}
                 className="px-4 py-2 rounded-xl border font-medium"
                 style={{
                   backgroundColor: theme.calloutBg,
@@ -3283,7 +3409,7 @@ export default function SlideCanvas({
                 }}
               >
                 {slide.callout}
-              </div>
+              </MovableRegion>
             )}
           </div>
         )}
@@ -3291,60 +3417,68 @@ export default function SlideCanvas({
         {/* Layout C / Summary: Standard Information */}
         {(slide.layout === 'concept' || slide.layout === 'summary') && (
           <div className="flex flex-col h-full justify-between">
-            <SlideHeader
-              kicker={slide.kicker || (slide.layout === 'summary' ? 'Session Recap' : subject)}
-              title={slide.title}
-              subtitle={slide.subtitle}
-              accentColor={theme.slideAccent}
-              textColor={theme.text}
-              mutedColor={theme.textMuted}
-              displayFont={theme.displayFont}
-              logoDataUrl={logoDataUrl}
-              instituteName={instituteName}
-              showAccentRule={slide.showAccentRule}
-              compact={compact}
-              fontScale={fontScale}
-              editable={canEdit}
-              onUpdateSlide={onUpdateSlide}
-            />
+            <MovableRegion {...regionProps('header', 'Header')}>
+              <SlideHeader
+                kicker={slide.kicker || (slide.layout === 'summary' ? 'Session Recap' : subject)}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+            </MovableRegion>
 
-            <ul
+            <MovableRegion
+              {...regionProps('bullets', 'Bullet List')}
               className={
                 compact
-                  ? 'space-y-1 my-1 flex-1'
-                  : 'space-y-3.5 my-5 flex-1 flex flex-col justify-center'
+                  ? 'my-1 flex-1'
+                  : fitMode
+                    ? 'my-2 flex-1 flex flex-col justify-center'
+                    : 'my-5 flex-1 flex flex-col justify-center'
               }
             >
-              {(slide.bullets || []).slice(0, compact ? 4 : 7).map((b, i) => (
-                <li
-                  key={i}
-                  className={`flex items-start ${compact ? 'gap-1 text-[5.8px]' : 'gap-3.5'}`}
-                  style={{ color: theme.text, fontSize: fs(16.5) }}
-                >
-                  <span
-                    className={`rounded-full shrink-0 ${
-                      compact ? 'h-1 w-1 mt-1' : 'h-2 w-2 mt-2'
-                    }`}
-                    style={{ backgroundColor: theme.slideAccent }}
-                  />
-                  <InlineEditText
-                    as="span"
-                    value={b}
-                    editable={canEdit}
-                    ariaLabel={`Bullet ${i + 1}`}
-                    onChange={(next) => {
-                      const updated = [...(slide.bullets || [])];
-                      updated[i] = next;
-                      onUpdateSlide?.({ bullets: updated });
-                    }}
-                    className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
-                  />
-                </li>
-              ))}
-            </ul>
+              <ul className={compact ? 'space-y-1' : fitMode ? 'space-y-1.5' : 'space-y-3.5'}>
+                {(slide.bullets || []).slice(0, compact ? 4 : fitMode ? 16 : 7).map((b, i) => (
+                  <li
+                    key={i}
+                    className={`flex items-start ${compact ? 'gap-1 text-[5.8px]' : 'gap-3.5'}`}
+                    style={{ color: theme.text, fontSize: fs(16.5) }}
+                  >
+                    <span
+                      className={`rounded-full shrink-0 ${
+                        compact ? 'h-1 w-1 mt-1' : 'h-2 w-2 mt-2'
+                      }`}
+                      style={{ backgroundColor: theme.slideAccent }}
+                    />
+                    <InlineEditText
+                      as="span"
+                      value={b}
+                      editable={canEdit}
+                      ariaLabel={`Bullet ${i + 1}`}
+                      onChange={(next) => {
+                        const updated = [...(slide.bullets || [])];
+                        updated[i] = next;
+                        onUpdateSlide?.({ bullets: updated });
+                      }}
+                      className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </MovableRegion>
 
             {slide.callout && !compact && (
-              <div
+              <MovableRegion
+                {...regionProps('callout', 'Callout Box')}
                 className="px-4 py-2.5 rounded-xl border font-medium"
                 style={{
                   backgroundColor: theme.calloutBg,
@@ -3361,7 +3495,7 @@ export default function SlideCanvas({
                   ariaLabel="Callout note"
                   onChange={(next) => onUpdateSlide?.({ callout: next })}
                 />
-              </div>
+              </MovableRegion>
             )}
           </div>
         )}

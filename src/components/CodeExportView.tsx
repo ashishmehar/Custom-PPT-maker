@@ -1,7 +1,11 @@
 import { Check, Copy, Download } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { GeneratedDeck } from '../types/deck';
-import { generateLatexBeamer, generatePythonPptx } from '../utils/codeGenerators';
+import {
+  generateLatexBeamer,
+  generatePowerPointVba,
+  generatePythonPptx,
+} from '../utils/codeGenerators';
 import { downloadTextFile } from '../utils/exporters';
 
 interface CodeExportViewProps {
@@ -9,14 +13,21 @@ interface CodeExportViewProps {
 }
 
 export default function CodeExportView({ deck }: CodeExportViewProps) {
-  const [tab, setTab] = useState<'latex' | 'python'>('python');
+  const [tab, setTab] = useState<'python' | 'vba' | 'latex'>('python');
   const [copied, setCopied] = useState(false);
 
   const pythonCode = useMemo(() => generatePythonPptx(deck), [deck]);
+  const vbaCode = useMemo(() => generatePowerPointVba(deck), [deck]);
   const latexCode = useMemo(() => generateLatexBeamer(deck), [deck]);
 
-  const activeCode = tab === 'python' ? pythonCode : latexCode;
-  const filename = tab === 'python' ? 'build_deck.py' : 'presentation.tex';
+  const activeCode = tab === 'python' ? pythonCode : tab === 'vba' ? vbaCode : latexCode;
+  const filename =
+    tab === 'python'
+      ? 'build_deck.py'
+      : tab === 'vba'
+        ? 'BoardDeckBuilder.bas'
+        : 'presentation.tex';
+  const extLabel = tab === 'python' ? '.py' : tab === 'vba' ? '.bas' : '.tex';
 
   const handleCopy = async () => {
     try {
@@ -36,21 +47,21 @@ export default function CodeExportView({ deck }: CodeExportViewProps) {
             Compiler Source · Reproducible Automation
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111827]">
-            Python &amp; LaTeX Beamer source
+            Python, PowerPoint VBA &amp; LaTeX source
           </h1>
           <p className="text-sm text-[#525B6C] mt-1.5">
-            Run this exact script on your team’s compiler server or Overleaf to regenerate{' '}
-            <strong className="font-medium text-[#111827]">{deck.title}</strong> with matching
-            institute colors.
+            Run this exact script in python-pptx, desktop PowerPoint/WPS VBA, or Overleaf to
+            regenerate <strong className="font-medium text-[#111827]">{deck.title}</strong> with
+            matching institute colors.
           </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
-          <div className="grid grid-cols-2 sm:flex items-center gap-1 p-1 bg-[#E9EDF3] rounded-lg w-full sm:w-auto">
+          <div className="grid grid-cols-3 sm:flex items-center gap-1 p-1 bg-[#E9EDF3] rounded-lg w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setTab('python')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 tab === 'python' ? 'bg-white text-[#111827] shadow-sm' : 'text-[#525B6C]'
               }`}
             >
@@ -58,8 +69,17 @@ export default function CodeExportView({ deck }: CodeExportViewProps) {
             </button>
             <button
               type="button"
+              onClick={() => setTab('vba')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                tab === 'vba' ? 'bg-white text-[#111827] shadow-sm' : 'text-[#525B6C]'
+              }`}
+            >
+              PowerPoint VBA (.bas)
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('latex')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 tab === 'latex' ? 'bg-white text-[#111827] shadow-sm' : 'text-[#525B6C]'
               }`}
             >
@@ -77,7 +97,9 @@ export default function CodeExportView({ deck }: CodeExportViewProps) {
             <span className="hidden sm:inline text-[#94A3B8]">
               {tab === 'python'
                 ? 'pip install python-pptx && python build_deck.py'
-                : 'pdflatex presentation.tex'}
+                : tab === 'vba'
+                  ? 'PowerPoint Alt+F11 → Insert Module → Run BuildBoardDeck'
+                  : 'pdflatex presentation.tex'}
             </span>
           </div>
 
@@ -96,7 +118,7 @@ export default function CodeExportView({ deck }: CodeExportViewProps) {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1E40AF] hover:bg-[#2563EB] text-xs font-medium text-white whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
-              Download {tab === 'python' ? '.py' : '.tex'}
+              Download {extLabel}
             </button>
           </div>
         </div>

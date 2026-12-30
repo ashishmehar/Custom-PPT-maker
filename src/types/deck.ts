@@ -156,6 +156,9 @@ export interface Slide {
   stats?: KpiStat[];
   flowSteps?: FlowStep[];
   mindmapData?: MindMapData;
+  elementOffsets?: Record<string, { dx: number; dy: number }>;
+  slideFontScale?: number;
+  fitToSlide?: boolean;
 }
 
 export interface ThemePalette {

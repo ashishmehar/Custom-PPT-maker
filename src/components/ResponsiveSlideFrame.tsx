@@ -11,6 +11,9 @@ interface ResponsiveSlideFrameProps {
   className?: string;
   editable?: boolean;
   onUpdateSlide?: (patch: Partial<Slide>) => void;
+  interactionMode?: 'edit' | 'move';
+  selectedElementId?: string | null;
+  onSelectElement?: (id: string | null) => void;
 }
 
 const LOGICAL_WIDTH = 920;
@@ -30,6 +33,9 @@ export default function ResponsiveSlideFrame({
   className = '',
   editable = false,
   onUpdateSlide,
+  interactionMode = 'edit',
+  selectedElementId = null,
+  onSelectElement,
 }: ResponsiveSlideFrameProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -76,6 +82,9 @@ export default function ResponsiveSlideFrame({
           showAnswer={showAnswer}
           editable={editable}
           onUpdateSlide={onUpdateSlide}
+          interactionMode={interactionMode}
+          selectedElementId={selectedElementId}
+          onSelectElement={onSelectElement}
         />
       </div>
     </div>

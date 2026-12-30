@@ -12,6 +12,7 @@ import {
   UploadedNoteImage,
 } from '../types/deck';
 import { convertPdfToImages } from '../utils/pdfToImages';
+import { importPptxFile } from '../utils/pptxTools';
 import GenerationProgressPanel from './GenerationProgressPanel';
 
 interface BuilderViewProps {
@@ -169,11 +170,30 @@ export default function BuilderView({
   const [bilingualMcq, setBilingualMcq] = useState(false);
   const [bilingualMcqLayout, setBilingualMcqLayout] = useState<BilingualMcqLayout>('split');
 
-  const handleImportDeckFile = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleImportDeckFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !onImportDeck) return;
     setImportError(null);
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.pptx')) {
+      try {
+        const result = await importPptxFile(file, brandKit);
+        if (!result.deck.slides || result.deck.slides.length === 0) {
+          setImportError('No slides could be extracted from this .pptx file.');
+          return;
+        }
+        onImportDeck(result.deck);
+      } catch (err) {
+        setImportError(
+          err instanceof Error
+            ? err.message
+            : 'Could not read .pptx file. Please check it is a valid PowerPoint file.',
+        );
+      }
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       try {
@@ -184,7 +204,7 @@ export default function BuilderView({
         }
         onImportDeck(parsed);
       } catch {
-        setImportError('Could not read .boarddeck.json file. Please check it is valid JSON.');
+        setImportError('Could not read file. Upload a valid .pptx or .boarddeck.json project.');
       }
     };
     reader.readAsText(file);
@@ -909,12 +929,12 @@ export default function BuilderView({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4DAE3] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#334155]"
                 >
                   <FolderUp className="h-3.5 w-3.5 text-[#1E40AF]" />
-                  Import .boarddeck.json
+                  Import .pptx / .json
                 </button>
                 <input
                   ref={importDeckRef}
                   type="file"
-                  accept=".json,.boarddeck.json,application/json"
+                  accept=".pptx,.json,.boarddeck.json,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/json"
                   onChange={handleImportDeckFile}
                   className="hidden"
                 />

@@ -1,30 +1,42 @@
 import {
+  AlertTriangle,
   Check,
   Code2,
+  FileCheck2,
   FileDown,
   FileText,
   FolderDown,
   Image as ImageIcon,
   Loader2,
   Presentation,
+  Scissors,
+  Upload,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { ChangeEvent, useMemo, useRef, useState } from 'react';
 import { GeneratedDeck } from '../types/deck';
-import { generateLatexBeamer, generatePythonPptx } from '../utils/codeGenerators';
+import {
+  generateLatexBeamer,
+  generatePowerPointVba,
+  generatePythonPptx,
+} from '../utils/codeGenerators';
 import {
   downloadPdf,
   downloadPptx,
   downloadSlide4kPng,
   downloadSlideSvg,
   downloadTextFile,
+  exportPptxArrayBuffer,
 } from '../utils/exporters';
+import { analyzePptxBuffer, PptxAuditReport } from '../utils/pptxTools';
+import { paginateOverflowSlides, slideHasOverflow } from '../utils/slidePagination';
 
 interface ExportModalProps {
   deck: GeneratedDeck;
   isOpen: boolean;
   onClose: () => void;
   activeSlideIndex?: number;
+  onUpdateDeck?: (deck: GeneratedDeck) => void;
 }
 
 export default function ExportModal({
@@ -32,11 +44,25 @@ export default function ExportModal({
   isOpen,
   onClose,
   activeSlideIndex = 0,
+  onUpdateDeck,
 }: ExportModalProps) {
   const [includeAnswers, setIncludeAnswers] = useState(true);
   const [busyFormat, setBusyFormat] = useState<string | null>(null);
   const [doneFormat, setDoneFormat] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [auditReport, setAuditReport] = useState<PptxAuditReport | null>(null);
+  const [auditSourceLabel, setAuditSourceLabel] = useState<string>('');
+  const [isAuditing, setIsAuditing] = useState(false);
+  const auditFileRef = useRef<HTMLInputElement>(null);
+
+  const overflowSlideNumbers = useMemo(
+    () =>
+      deck.slides.reduce<number[]>((acc, s, idx) => {
+        if (slideHasOverflow(s)) acc.push(idx + 1);
+        return acc;
+      }, []),
+    [deck.slides],
+  );
 
   if (!isOpen) return null;
 
@@ -107,6 +133,54 @@ export default function ExportModal({
     markDone('python');
   };
 
+  const handleVba = () => {
+    downloadTextFile('BoardDeckBuilder.bas', generatePowerPointVba(deck));
+    markDone('vba');
+  };
+
+  const handleAutoSplitOverflow = () => {
+    if (!onUpdateDeck || overflowSlideNumbers.length === 0) return;
+    const splitSlides = paginateOverflowSlides(deck.slides);
+    onUpdateDeck({
+      ...deck,
+      slides: splitSlides,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleAuditCurrentDeck = async () => {
+    setIsAuditing(true);
+    setExportError(null);
+    try {
+      const buffer = await exportPptxArrayBuffer(deck, includeAnswers);
+      const report = await analyzePptxBuffer(buffer);
+      setAuditReport(report);
+      setAuditSourceLabel('Current deck (.pptx)');
+    } catch {
+      setExportError('Could not inspect generated .pptx OOXML structure.');
+    } finally {
+      setIsAuditing(false);
+    }
+  };
+
+  const handleAuditExternalPptx = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsAuditing(true);
+    setExportError(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const report = await analyzePptxBuffer(buffer);
+      setAuditReport(report);
+      setAuditSourceLabel(file.name);
+    } catch {
+      setExportError('Could not read selected .pptx file for editability inspection.');
+    } finally {
+      setIsAuditing(false);
+    }
+  };
+
   const handleProjectBackup = () => {
     const slug = (deck.title || 'boarddeck-project')
       .toLowerCase()
@@ -146,6 +220,33 @@ export default function ExportModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4">
+          {/* Pre-export text capacity guard */}
+          {overflowSlideNumbers.length > 0 && (
+            <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FFFBEB] px-3.5 py-2.5 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="h-4 w-4 text-[#B45309] shrink-0 mt-0.5" />
+                <div className="text-xs text-[#78350F]">
+                  <span className="font-semibold">
+                    {overflowSlideNumbers.length} dense slide
+                    {overflowSlideNumbers.length === 1 ? '' : 's'} may overflow
+                  </span>{' '}
+                  (#{overflowSlideNumbers.slice(0, 6).join(', #')}
+                  {overflowSlideNumbers.length > 6 ? '…' : ''}).
+                </div>
+              </div>
+              {onUpdateDeck && (
+                <button
+                  type="button"
+                  onClick={handleAutoSplitOverflow}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#B45309] text-white text-[11px] font-semibold hover:bg-[#92400E] whitespace-nowrap"
+                >
+                  <Scissors className="h-3 w-3" />
+                  Auto-split
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="space-y-2">
             <div className="text-xs font-medium text-[#334155]">
               MCQ answer mode (applies to PPTX, PDF &amp; 4K PNG)
@@ -198,7 +299,7 @@ export default function ExportModal({
                     </span>
                   </div>
                   <div className="text-xs text-[#525B6C]">
-                    Editable 16:9 widescreen slides with institute logo and speaker notes
+                    Editable 16:9 native shapes, Slide Masters, tables &amp; speaker notes
                   </div>
                 </div>
               </div>
@@ -283,35 +384,50 @@ export default function ExportModal({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={handlePython}
-                className="flex items-center justify-between gap-2 px-3.5 py-3 rounded-xl border border-[#E2E5EB] bg-white hover:bg-[#F8FAFC] text-left"
+                className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-[#E2E5EB] bg-white hover:bg-[#F8FAFC] text-left"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <Code2 className="h-4 w-4 text-[#525B6C] shrink-0" />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[#111827]">Python (.py)</div>
-                    <div className="text-[11px] text-[#64748B] truncate">python-pptx</div>
+                    <div className="text-[10px] text-[#64748B] truncate">python-pptx</div>
                   </div>
                 </div>
-                {doneFormat === 'python' && <Check className="h-3.5 w-3.5 text-[#15803D]" />}
+                {doneFormat === 'python' && <Check className="h-3.5 w-3.5 text-[#15803D] shrink-0" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleVba}
+                className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-[#E2E5EB] bg-white hover:bg-[#F8FAFC] text-left"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Code2 className="h-4 w-4 text-[#525B6C] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#111827]">VBA (.bas)</div>
+                    <div className="text-[10px] text-[#64748B] truncate">Office Macro</div>
+                  </div>
+                </div>
+                {doneFormat === 'vba' && <Check className="h-3.5 w-3.5 text-[#15803D] shrink-0" />}
               </button>
 
               <button
                 type="button"
                 onClick={handleLatex}
-                className="flex items-center justify-between gap-2 px-3.5 py-3 rounded-xl border border-[#E2E5EB] bg-white hover:bg-[#F8FAFC] text-left"
+                className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-[#E2E5EB] bg-white hover:bg-[#F8FAFC] text-left"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <Code2 className="h-4 w-4 text-[#525B6C] shrink-0" />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[#111827]">LaTeX (.tex)</div>
-                    <div className="text-[11px] text-[#64748B] truncate">Beamer slides</div>
+                    <div className="text-[10px] text-[#64748B] truncate">Beamer slides</div>
                   </div>
                 </div>
-                {doneFormat === 'latex' && <Check className="h-3.5 w-3.5 text-[#15803D]" />}
+                {doneFormat === 'latex' && <Check className="h-3.5 w-3.5 text-[#15803D] shrink-0" />}
               </button>
             </div>
 
@@ -333,6 +449,87 @@ export default function ExportModal({
               </div>
               {doneFormat === 'json' && <Check className="h-3.5 w-3.5 text-[#15803D] shrink-0" />}
             </button>
+
+            {/* OOXML Editability Inspector */}
+            <div className="rounded-xl border border-[#E2E5EB] bg-[#F8FAFC] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileCheck2 className="h-4 w-4 text-[#1E40AF] shrink-0" />
+                  <span className="text-xs font-semibold text-[#111827]">
+                    OOXML Editability Check
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleAuditCurrentDeck}
+                    disabled={isAuditing}
+                    className="px-2.5 py-1 rounded-md border border-[#D4DAE3] bg-white hover:bg-[#F1F5F9] text-[11px] font-semibold text-[#1E40AF] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {isAuditing ? 'Inspecting…' : 'Inspect current .pptx'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => auditFileRef.current?.click()}
+                    disabled={isAuditing}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#D4DAE3] bg-white hover:bg-[#F1F5F9] text-[11px] font-medium text-[#334155] whitespace-nowrap"
+                    title="Inspect any external .pptx file"
+                  >
+                    <Upload className="h-3 w-3" />
+                    Other .pptx
+                  </button>
+                  <input
+                    ref={auditFileRef}
+                    type="file"
+                    accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                    onChange={handleAuditExternalPptx}
+                    className="hidden"
+                  />
+                </div>
+              </div>
+
+              {auditReport && (
+                <div className="rounded-lg border border-[#E2E5EB] bg-white p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[#525B6C] truncate">
+                      {auditSourceLabel}
+                    </span>
+                    <span
+                      className={`text-xs font-mono font-bold tabular-nums ${
+                        auditReport.peiScore >= 80
+                          ? 'text-[#15803D]'
+                          : auditReport.peiScore >= 55
+                            ? 'text-[#B45309]'
+                            : 'text-[#DC2626]'
+                      }`}
+                    >
+                      Editability {auditReport.peiScore}/100
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#64748B] tabular-nums">
+                    {auditReport.slideCount} slides · {auditReport.totalTextBoxes} text boxes ·{' '}
+                    {auditReport.nonTextShapes} shapes · {auditReport.totalNativeTables} tables ·{' '}
+                    {auditReport.uniqueMasters} Slide Master(s)
+                  </div>
+                  <div className="space-y-1 pt-1 border-t border-[#ECEFF4]">
+                    {auditReport.checks.map((chk) => (
+                      <div key={chk.id} className="flex items-start gap-1.5 text-[11px]">
+                        <span
+                          className={`font-semibold shrink-0 ${
+                            chk.passed ? 'text-[#15803D]' : 'text-[#B45309]'
+                          }`}
+                        >
+                          {chk.passed ? 'PASS' : 'WARN'}
+                        </span>
+                        <span className="text-[#334155]">
+                          {chk.label}: {chk.detail}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           {exportError && (

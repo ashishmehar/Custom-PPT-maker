@@ -1243,6 +1243,7 @@ export default function App() {
         isOpen={isExportOpen}
         onClose={() => setIsExportOpen(false)}
         activeSlideIndex={activeSlideIndex}
+        onUpdateDeck={handleUpdateDeck}
       />
     </div>
   );

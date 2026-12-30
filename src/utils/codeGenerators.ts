@@ -890,3 +890,274 @@ prs.save(output_name)
 print(f"Saved {output_name} ({total} slides)")
 `;
 }
+
+function vbaHexToRgbArgs(hex: string): string {
+  const clean = hexNoHash(hex).padEnd(6, '0');
+  const r = parseInt(clean.slice(0, 2), 16) || 0;
+  const g = parseInt(clean.slice(2, 4), 16) || 0;
+  const b = parseInt(clean.slice(4, 6), 16) || 0;
+  return `RGB(${r}, ${g}, ${b})`;
+}
+
+function vbaStringExpr(str = ''): string {
+  return `"${str
+    .replace(/\r?\n/g, '" & vbCrLf & "')
+    .replace(/"/g, '""')}"`;
+}
+
+/**
+ * Generates an executable Microsoft PowerPoint / WPS VBA macro (.bas) using native
+ * Shapes, TextBoxes, Connectors, Tables, and Speaker Notes (inspired by xiaobei-skill-image-to-vba).
+ */
+export function generatePowerPointVba(deck: GeneratedDeck): string {
+  const p = deck.brandKit.palette;
+  const footerLine = [deck.brandKit.footerText || deck.brandKit.instituteName, deck.brandKit.classLabel]
+    .filter(Boolean)
+    .join('  ·  ');
+
+  const slideBlocks = deck.slides.map((s, idx) => {
+    const n = idx + 1;
+    const isBookend = s.layout === 'title' || s.layout === 'closing';
+    const bgHex = isBookend && p.bookendBg ? p.bookendBg : p.background;
+    const fgHex = isBookend && p.bookendText ? p.bookendText : p.text;
+    const mutedHex = isBookend && p.bookendMuted ? p.bookendMuted : p.textMuted;
+    const accentHex = isBookend && p.bookendAccent ? p.bookendAccent : p.primary;
+
+    const lines: string[] = [
+      `  ' --- Slide ${n}: ${s.title.replace(/[\r\n]+/g, ' ').slice(0, 60)} ---`,
+      `  Set sld = prs.Slides.Add(${n}, ppLayoutBlank)`,
+      `  sld.FollowMasterBackground = msoFalse`,
+      `  sld.Background.Fill.Solid`,
+      `  sld.Background.Fill.ForeColor.RGB = ${vbaHexToRgbArgs(bgHex)}`,
+    ];
+
+    if (s.speakerNotes) {
+      lines.push(
+        `  sld.NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text = ${vbaStringExpr(s.speakerNotes)}`,
+      );
+    }
+
+    if (s.layout === 'title' || s.layout === 'section' || s.layout === 'closing') {
+      if (s.kicker) {
+        lines.push(
+          `  Call BD_AddText(sld, "BD_Kicker_${n}", 54, 145, 760, 28, ${vbaStringExpr(s.kicker)}, 13, True, ${vbaHexToRgbArgs(accentHex)}, ${s.layout === 'title' ? 'ppAlignLeft' : 'ppAlignCenter'})`,
+        );
+      }
+      lines.push(
+        `  Call BD_AddText(sld, "BD_Title_${n}", 54, 182, 850, 120, ${vbaStringExpr(s.title)}, 36, True, ${vbaHexToRgbArgs(fgHex)}, ${s.layout === 'title' ? 'ppAlignLeft' : 'ppAlignCenter'})`,
+      );
+      if (s.subtitle) {
+        lines.push(
+          `  Call BD_AddText(sld, "BD_Sub_${n}", 54, 312, 780, 68, ${vbaStringExpr(s.subtitle)}, 16, False, ${vbaHexToRgbArgs(mutedHex)}, ${s.layout === 'title' ? 'ppAlignLeft' : 'ppAlignCenter'})`,
+        );
+      }
+    } else {
+      if (s.kicker) {
+        lines.push(
+          `  Call BD_AddText(sld, "BD_Kicker_${n}", 52, 30, 800, 22, ${vbaStringExpr(s.kicker)}, 11, True, ${vbaHexToRgbArgs(accentHex)}, ppAlignLeft)`,
+        );
+      }
+      lines.push(
+        `  Call BD_AddText(sld, "BD_Title_${n}", 52, 52, 840, 48, ${vbaStringExpr(s.title)}, 25, True, ${vbaHexToRgbArgs(fgHex)}, ppAlignLeft)`,
+      );
+
+      if (s.layout === 'table' && (s.tableHeaders?.length || 0) > 0) {
+        const hdrs = s.tableHeaders || [];
+        const rows = (s.tableRows || []).slice(0, 7);
+        const cols = Math.max(1, hdrs.length);
+        const rCount = 1 + rows.length;
+        lines.push(`  Set tblShp = sld.Shapes.AddTable(${rCount}, ${cols}, 52, 134, 856, ${Math.min(340, rCount * 42)})`);
+        lines.push(`  tblShp.Name = "BD_Table_${n}"`);
+        hdrs.forEach((h, cIdx) => {
+          lines.push(`  With tblShp.Table.Cell(1, ${cIdx + 1}).Shape`);
+          lines.push(`    .Fill.Solid: .Fill.ForeColor.RGB = ${vbaHexToRgbArgs(accentHex)}`);
+          lines.push(`    .TextFrame.TextRange.Text = ${vbaStringExpr(h)}`);
+          lines.push(`    .TextFrame.TextRange.Font.Bold = msoTrue`);
+          lines.push(`    .TextFrame.TextRange.Font.Size = 12`);
+          lines.push(`    .TextFrame.TextRange.Font.Color.RGB = ${vbaHexToRgbArgs(p.onPrimary)}`);
+          lines.push(`  End With`);
+        });
+        rows.forEach((row, rIdx) => {
+          hdrs.forEach((_, cIdx) => {
+            const val = row[cIdx] ?? '';
+            lines.push(`  With tblShp.Table.Cell(${rIdx + 2}, ${cIdx + 1}).Shape`);
+            lines.push(`    .Fill.Solid: .Fill.ForeColor.RGB = ${vbaHexToRgbArgs(p.surface)}`);
+            lines.push(`    .TextFrame.TextRange.Text = ${vbaStringExpr(val)}`);
+            lines.push(`    .TextFrame.TextRange.Font.Size = 11.5`);
+            lines.push(`    .TextFrame.TextRange.Font.Color.RGB = ${vbaHexToRgbArgs(fgHex)}`);
+            lines.push(`  End With`);
+          });
+        });
+      } else if (s.layout === 'mindmap' && s.mindmapData) {
+        const mm = s.mindmapData;
+        const branches = (mm.branches || []).slice(0, 6);
+        lines.push(
+          `  Call BD_AddCard(sld, "BD_MM_Hub_${n}", 366, 232, 228, 92, ${vbaHexToRgbArgs(accentHex)}, ${vbaHexToRgbArgs(accentHex)}, ${vbaStringExpr(mm.center || s.title)}, 14, ${vbaHexToRgbArgs(p.onPrimary)})`,
+        );
+        const half = Math.ceil(branches.length / 2);
+        branches.forEach((br, bIdx) => {
+          const isLeft = bIdx < half;
+          const colIdx = isLeft ? bIdx : bIdx - half;
+          const colCount = isLeft ? half : Math.max(1, branches.length - half);
+          const cardH = Math.floor((340 - 14 * (colCount - 1)) / colCount);
+          const cy = 128 + colIdx * (cardH + 14);
+          const cx = isLeft ? 52 : 636;
+          const body = [br.title, ...(br.children || []).slice(0, 3).map((c) => `• ${c}`)].join('\n');
+          lines.push(
+            `  Call BD_AddConnector(sld, "BD_MM_Link_${n}_${bIdx}", ${isLeft ? cx + 272 : 594}, ${isLeft ? cy + Math.floor(cardH / 2) : 278}, ${isLeft ? 366 : cx}, ${isLeft ? 278 : cy + Math.floor(cardH / 2)}, ${vbaHexToRgbArgs(accentHex)}, False)`,
+          );
+          lines.push(
+            `  Call BD_AddCard(sld, "BD_MM_Branch_${n}_${bIdx}", ${cx}, ${cy}, 272, ${cardH}, ${vbaHexToRgbArgs(p.surface)}, ${vbaHexToRgbArgs(p.surfaceBorder)}, ${vbaStringExpr(body)}, 11.5, ${vbaHexToRgbArgs(fgHex)})`,
+          );
+        });
+      } else if (s.layout === 'process-flow' && (s.flowSteps?.length || 0) > 0) {
+        const steps = (s.flowSteps || []).slice(0, 5);
+        const gap = 24;
+        const cardW = Math.floor((856 - gap * (steps.length - 1)) / steps.length);
+        steps.forEach((st, fIdx) => {
+          const cx = 52 + fIdx * (cardW + gap);
+          const txt = `${st.badge || fIdx + 1}. ${st.title}${st.detail ? `\n${st.detail}` : ''}`;
+          lines.push(
+            `  Call BD_AddCard(sld, "BD_Flow_${n}_${fIdx}", ${cx}, 150, ${cardW}, 250, ${vbaHexToRgbArgs(p.surface)}, ${vbaHexToRgbArgs(p.surfaceBorder)}, ${vbaStringExpr(txt)}, 12, ${vbaHexToRgbArgs(fgHex)})`,
+          );
+          if (fIdx < steps.length - 1) {
+            lines.push(
+              `  Call BD_AddConnector(sld, "BD_FlowArrow_${n}_${fIdx}", ${cx + cardW + 3}, 275, ${cx + cardW + gap - 3}, 275, ${vbaHexToRgbArgs(accentHex)}, True)`,
+            );
+          }
+        });
+      } else if (
+        s.layout === 'mcq' ||
+        s.layout === 'mcq-bilingual' ||
+        s.layout === 'mcq-bilingual-stacked'
+      ) {
+        const stem = [s.questionTextHi, s.questionText].filter(Boolean).join('\n');
+        lines.push(
+          `  Call BD_AddCard(sld, "BD_Stem_${n}", 52, 114, 856, 130, ${vbaHexToRgbArgs(p.surface)}, ${vbaHexToRgbArgs(p.surfaceBorder)}, ${vbaStringExpr(stem)}, 14, ${vbaHexToRgbArgs(fgHex)})`,
+        );
+        const opts = (s.options || []).slice(0, 4);
+        opts.forEach((o, oIdx) => {
+          const col = oIdx % 2;
+          const row = Math.floor(oIdx / 2);
+          const ox = 52 + col * 438;
+          const oy = 258 + row * 78;
+          const isRight = s.correctAnswer === o.label;
+          lines.push(
+            `  Call BD_AddCard(sld, "BD_Opt_${n}_${o.label}", ${ox}, ${oy}, 418, 66, ${vbaHexToRgbArgs(p.surface)}, ${vbaHexToRgbArgs(isRight ? accentHex : p.surfaceBorder)}, ${vbaStringExpr(`${o.label}. ${o.text}`)}, 12.5, ${vbaHexToRgbArgs(fgHex)})`,
+          );
+        });
+      } else {
+        const bodyLines = [
+          ...(s.subtitle ? [s.subtitle] : []),
+          ...(s.bullets || []).map((b) => `• ${b}`),
+          ...(s.cards || []).map((c) => `• ${c.title}: ${c.body}`),
+          ...(s.steps || []).map((st, si) => `Step ${si + 1} · ${st.stepTitle}: ${st.content}`),
+          ...(s.stats || []).map((st) => `${st.value} — ${st.label}`),
+          ...(s.timelineItems || []).map((tl) => `${tl.label}: ${tl.title}`),
+          ...(s.quoteText ? [`"${s.quoteText}"`] : []),
+        ].slice(0, 9);
+        if (s.formula) bodyLines.unshift(`Formula: ${s.formula}`);
+        if (bodyLines.length > 0) {
+          lines.push(
+            `  Call BD_AddText(sld, "BD_Body_${n}", 52, 124, 856, 330, ${vbaStringExpr(bodyLines.join('\n'))}, 15, False, ${vbaHexToRgbArgs(fgHex)}, ppAlignLeft)`,
+          );
+        }
+      }
+
+      if (s.callout) {
+        lines.push(
+          `  Call BD_AddCard(sld, "BD_Callout_${n}", 52, 434, 856, 46, ${vbaHexToRgbArgs(p.surface)}, ${vbaHexToRgbArgs(accentHex)}, ${vbaStringExpr(s.callout)}, 11.5, ${vbaHexToRgbArgs(fgHex)})`,
+        );
+      }
+      if (footerLine) {
+        lines.push(
+          `  Call BD_AddText(sld, "BD_Footer_${n}", 52, 502, 720, 22, ${vbaStringExpr(footerLine)}, 9.5, False, ${vbaHexToRgbArgs(mutedHex)}, ppAlignLeft)`,
+        );
+      }
+      lines.push(
+        `  Call BD_AddText(sld, "BD_Page_${n}", 790, 502, 118, 22, "${n} / ${deck.slides.length}", 9.5, False, ${vbaHexToRgbArgs(mutedHex)}, ppAlignRight)`,
+      );
+    }
+    return lines.join('\n');
+  });
+
+  return `Attribute VB_Name = "BoardDeckBuilder"
+' Auto-generated Microsoft PowerPoint / WPS VBA Macro for "${deck.title}"
+' Creates 100% native, named, editable Office Shapes, Tables, Vector Connectors & Notes.
+' Usage: PowerPoint -> Alt+F11 -> Insert > Module -> Paste -> Run Sub BuildBoardDeck()
+Option Explicit
+
+Public Sub BuildBoardDeck()
+  Dim prs As Presentation
+  Dim sld As Slide
+  Dim tblShp As Shape
+
+  Set prs = Presentations.Add(msoTrue)
+  prs.PageSetup.SlideSize = ppSlideSizeOnScreen16x9
+  prs.PageSetup.SlideWidth = 960
+  prs.PageSetup.SlideHeight = 540
+
+${slideBlocks.join('\n\n')}
+
+  MsgBox "Built ${deck.slides.length} editable slides in PowerPoint.", vbInformation, "Board Deck"
+End Sub
+
+Private Sub BD_AddText(ByVal sld As Slide, ByVal shpName As String, _
+    ByVal x As Single, ByVal y As Single, ByVal w As Single, ByVal h As Single, _
+    ByVal txt As String, ByVal fontSize As Single, ByVal isBold As Boolean, _
+    ByVal fontColor As Long, ByVal alignMode As PpParagraphAlignment)
+  Dim shp As Shape
+  Set shp = sld.Shapes.AddTextbox(msoTextOrientationHorizontal, x, y, w, h)
+  shp.Name = shpName
+  With shp.TextFrame
+    .WordWrap = msoTrue
+    .AutoSize = ppAutoSizeNone
+    .TextRange.Text = txt
+    .TextRange.Font.Name = "Poppins"
+    .TextRange.Font.Size = fontSize
+    .TextRange.Font.Bold = IIf(isBold, msoTrue, msoFalse)
+    .TextRange.Font.Color.RGB = fontColor
+    .TextRange.ParagraphFormat.Alignment = alignMode
+  End With
+End Sub
+
+Private Sub BD_AddCard(ByVal sld As Slide, ByVal shpName As String, _
+    ByVal x As Single, ByVal y As Single, ByVal w As Single, ByVal h As Single, _
+    ByVal fillColor As Long, ByVal borderColor As Long, _
+    ByVal txt As String, ByVal fontSize As Single, ByVal textColor As Long)
+  Dim shp As Shape
+  Set shp = sld.Shapes.AddShape(msoShapeRoundedRectangle, x, y, w, h)
+  shp.Name = shpName
+  shp.Adjustments(1) = 0.08
+  shp.Shadow.Visible = msoFalse
+  shp.Fill.Solid
+  shp.Fill.ForeColor.RGB = fillColor
+  shp.Line.Visible = msoTrue
+  shp.Line.Weight = 1
+  shp.Line.ForeColor.RGB = borderColor
+  With shp.TextFrame
+    .WordWrap = msoTrue
+    .AutoSize = ppAutoSizeNone
+    .MarginLeft = 10: .MarginRight = 10: .MarginTop = 8: .MarginBottom = 8
+    .TextRange.Text = txt
+    .TextRange.Font.Name = "Poppins"
+    .TextRange.Font.Size = fontSize
+    .TextRange.Font.Color.RGB = textColor
+  End With
+End Sub
+
+Private Sub BD_AddConnector(ByVal sld As Slide, ByVal shpName As String, _
+    ByVal x1 As Single, ByVal y1 As Single, ByVal x2 As Single, ByVal y2 As Single, _
+    ByVal lineColor As Long, ByVal hasArrow As Boolean)
+  Dim shp As Shape
+  Set shp = sld.Shapes.AddConnector(msoConnectorElbow, x1, y1, x2, y2)
+  shp.Name = shpName
+  shp.Line.Weight = 1.8
+  shp.Line.ForeColor.RGB = lineColor
+  If hasArrow Then
+    shp.Line.EndArrowheadStyle = msoArrowheadTriangle
+  End If
+End Sub
+`;
+}
+
