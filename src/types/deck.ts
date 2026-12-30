@@ -19,6 +19,7 @@ export type SlideLayout =
   | 'timeline'
   | 'kpi-grid'
   | 'process-flow'
+  | 'mindmap'
   | 'image-text'
   | 'quote'
   | 'comparison'
@@ -64,6 +65,20 @@ export interface FlowStep {
   badge?: string;
   title: string;
   detail?: string;
+}
+
+export interface MindMapBranch {
+  title: string;
+  detail?: string;
+  children?: string[];
+  accent?: 'primary' | 'secondary';
+}
+
+export interface MindMapData {
+  center: string;
+  subtitle?: string;
+  style?: 'radial' | 'tree';
+  branches: MindMapBranch[];
 }
 
 export interface McqOption {
@@ -140,6 +155,7 @@ export interface Slide {
   timelineItems?: TimelineItem[];
   stats?: KpiStat[];
   flowSteps?: FlowStep[];
+  mindmapData?: MindMapData;
 }
 
 export interface ThemePalette {

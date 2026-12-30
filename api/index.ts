@@ -158,6 +158,7 @@ const ALL_SLIDE_LAYOUTS = [
   'timeline',
   'kpi-grid',
   'process-flow',
+  'mindmap',
   'quote',
   'comparison',
   'formula',
@@ -325,6 +326,28 @@ const SLIDE_PROPERTIES = {
       required: ['title'],
     },
   },
+  mindmapData: {
+    type: 'object',
+    properties: {
+      center: { type: 'string' },
+      subtitle: { type: 'string' },
+      style: { type: 'string', enum: ['radial', 'tree'] },
+      branches: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            detail: { type: 'string' },
+            children: { type: 'array', items: { type: 'string' } },
+            accent: { type: 'string', enum: ['primary', 'secondary'] },
+          },
+          required: ['title'],
+        },
+      },
+    },
+    required: ['center', 'branches'],
+  },
   callout: { type: 'string' },
   speakerNotes: { type: 'string' },
 };
@@ -474,6 +497,7 @@ function normalizeSlide(
     'timeline',
     'kpi-grid',
     'process-flow',
+    'mindmap',
     'image-text',
     'quote',
     'comparison',
@@ -630,11 +654,11 @@ function normalizeSlide(
   }
 
   const steps = Array.isArray(raw.steps)
-    ? raw.steps.slice(0, 6).map((s) => {
+    ? raw.steps.slice(0, 20).map((s) => {
         const obj = (s ?? {}) as Record<string, unknown>;
         return {
-          stepTitle: sanitizeString(obj.stepTitle, 120),
-          content: sanitizeString(obj.content, 400),
+          stepTitle: sanitizeString(obj.stepTitle, 140),
+          content: sanitizeString(obj.content, 520),
           formula: sanitizeString(obj.formula, 240) || undefined,
         };
       })
@@ -642,20 +666,20 @@ function normalizeSlide(
 
   const bullets = Array.isArray(raw.bullets)
     ? raw.bullets
-        .slice(0, 8)
-        .map((b) => sanitizeString(b, 320))
+        .slice(0, 32)
+        .map((b) => sanitizeString(b, 420))
         .filter(Boolean)
     : undefined;
 
   const cards = Array.isArray(raw.cards)
     ? raw.cards
-        .slice(0, 4)
+        .slice(0, 16)
         .map((c, cIdx) => {
           const obj = (c ?? {}) as Record<string, unknown>;
           return {
             marker: sanitizeString(obj.marker, 12) || `0${cIdx + 1}`,
             title: sanitizeString(obj.title, 120) || `Point ${cIdx + 1}`,
-            body: sanitizeString(obj.body, 280),
+            body: sanitizeString(obj.body, 320),
             accent: obj.accent === 'secondary' ? ('secondary' as const) : ('primary' as const),
           };
         })
@@ -663,13 +687,13 @@ function normalizeSlide(
     : undefined;
 
   const tableHeaders = Array.isArray(raw.tableHeaders)
-    ? raw.tableHeaders.slice(0, 6).map((h) => sanitizeString(h, 80)).filter(Boolean)
+    ? raw.tableHeaders.slice(0, 8).map((h) => sanitizeString(h, 90)).filter(Boolean)
     : undefined;
 
   const tableRows = Array.isArray(raw.tableRows)
     ? raw.tableRows
-        .slice(0, 10)
-        .map((r) => (Array.isArray(r) ? r.slice(0, 6).map((cell) => sanitizeString(cell, 160)) : []))
+        .slice(0, 40)
+        .map((r) => (Array.isArray(r) ? r.slice(0, 8).map((cell) => sanitizeString(cell, 220)) : []))
         .filter((r) => r.length > 0)
     : undefined;
 
@@ -693,7 +717,7 @@ function normalizeSlide(
     if (!input || typeof input !== 'object') return undefined;
     const obj = input as Record<string, unknown>;
     const items = Array.isArray(obj.items)
-      ? obj.items.slice(0, 6).map((it) => sanitizeString(it, 220)).filter(Boolean)
+      ? obj.items.slice(0, 16).map((it) => sanitizeString(it, 260)).filter(Boolean)
       : [];
     const title = sanitizeString(obj.title, 120);
     if (!title && items.length === 0) return undefined;
@@ -739,13 +763,13 @@ function normalizeSlide(
 
   const timelineItems = Array.isArray(raw.timelineItems)
     ? raw.timelineItems
-        .slice(0, 6)
+        .slice(0, 16)
         .map((t, tIdx) => {
           const obj = (t ?? {}) as Record<string, unknown>;
           return {
             label: sanitizeString(obj.label, 40) || `Step ${tIdx + 1}`,
-            title: sanitizeString(obj.title, 100),
-            body: sanitizeString(obj.body, 220) || undefined,
+            title: sanitizeString(obj.title, 110),
+            body: sanitizeString(obj.body, 260) || undefined,
           };
         })
         .filter((t) => t.title.length > 0)
@@ -753,13 +777,13 @@ function normalizeSlide(
 
   const stats = Array.isArray(raw.stats)
     ? raw.stats
-        .slice(0, 4)
+        .slice(0, 12)
         .map((st) => {
           const obj = (st ?? {}) as Record<string, unknown>;
           return {
             value: sanitizeString(obj.value, 36),
             label: sanitizeString(obj.label, 80),
-            detail: sanitizeString(obj.detail, 180) || undefined,
+            detail: sanitizeString(obj.detail, 200) || undefined,
           };
         })
         .filter((st) => st.value.length > 0 && st.label.length > 0)
@@ -767,17 +791,53 @@ function normalizeSlide(
 
   const flowSteps = Array.isArray(raw.flowSteps)
     ? raw.flowSteps
-        .slice(0, 5)
+        .slice(0, 16)
         .map((fs, fIdx) => {
           const obj = (fs ?? {}) as Record<string, unknown>;
           return {
             badge: sanitizeString(obj.badge, 16) || String(fIdx + 1),
-            title: sanitizeString(obj.title, 80),
-            detail: sanitizeString(obj.detail, 200) || undefined,
+            title: sanitizeString(obj.title, 90),
+            detail: sanitizeString(obj.detail, 240) || undefined,
           };
         })
         .filter((fs) => fs.title.length > 0)
     : undefined;
+
+  const mmObj =
+    raw.mindmapData && typeof raw.mindmapData === 'object'
+      ? (raw.mindmapData as Record<string, unknown>)
+      : null;
+  const mmBranches =
+    mmObj && Array.isArray(mmObj.branches)
+      ? mmObj.branches
+          .slice(0, 16)
+          .map((br, bIdx) => {
+            const obj = (br ?? {}) as Record<string, unknown>;
+            const children = Array.isArray(obj.children)
+              ? obj.children
+                  .slice(0, 6)
+                  .map((ch) => sanitizeString(ch, 130))
+                  .filter(Boolean)
+              : undefined;
+            return {
+              title: sanitizeString(obj.title, 110) || `Branch ${bIdx + 1}`,
+              detail: sanitizeString(obj.detail, 180) || undefined,
+              children: children && children.length > 0 ? children : undefined,
+              accent:
+                obj.accent === 'secondary' ? ('secondary' as const) : ('primary' as const),
+            };
+          })
+          .filter((b) => b.title.length > 0)
+      : [];
+  const mindmapData =
+    mmObj && (sanitizeString(mmObj.center, 120) || mmBranches.length > 0)
+      ? {
+          center: sanitizeString(mmObj.center, 120) || sanitizeString(raw.title, 120) || 'Core Topic',
+          subtitle: sanitizeString(mmObj.subtitle, 160) || undefined,
+          style: mmObj.style === 'tree' ? ('tree' as const) : ('radial' as const),
+          branches: mmBranches,
+        }
+      : undefined;
 
   return {
     id: `slide-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
@@ -827,7 +887,321 @@ function normalizeSlide(
     timelineItems: timelineItems && timelineItems.length > 0 ? timelineItems : undefined,
     stats: stats && stats.length > 0 ? stats : undefined,
     flowSteps: flowSteps && flowSteps.length > 0 ? flowSteps : undefined,
+    mindmapData,
   };
+}
+
+function contTitleServer(baseTitle: string, partIndex: number): string {
+  const clean = baseTitle.replace(/\s*\(Cont\.(?:\s*\d+)?\)\s*$/i, '').trim() || baseTitle;
+  return partIndex <= 1 ? `${clean} (Cont.)` : `${clean} (Cont. ${partIndex})`;
+}
+
+function expandBulletEntriesServer(rawBullets: string[]): string[] {
+  const out: string[] = [];
+  for (const entry of rawBullets) {
+    const trimmed = (entry || '').trim();
+    if (!trimmed) continue;
+    if (trimmed.includes('\n') && trimmed.length > 90) {
+      const subLines = trimmed
+        .split(/\n+/)
+        .map((line) => line.replace(/^\s*(?:[-•*]|\d+[.)])\s+/, '').trim())
+        .filter(Boolean);
+      if (subLines.length > 1) {
+        out.push(...subLines);
+        continue;
+      }
+    }
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function chunkByWeightServer<T>(
+  items: T[],
+  getWeight: (item: T) => { slots: number; chars: number },
+  firstPage: { maxSlots: number; maxChars: number },
+  nextPage: { maxSlots: number; maxChars: number },
+): T[][] {
+  if (items.length === 0) return [];
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  let curSlots = 0;
+  let curChars = 0;
+  for (const item of items) {
+    const { slots, chars } = getWeight(item);
+    const limits = chunks.length === 0 ? firstPage : nextPage;
+    const wouldExceed =
+      current.length > 0 &&
+      (curSlots + slots > limits.maxSlots || curChars + chars > limits.maxChars);
+    if (wouldExceed) {
+      chunks.push(current);
+      current = [item];
+      curSlots = slots;
+      curChars = chars;
+    } else {
+      current.push(item);
+      curSlots += slots;
+      curChars += chars;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function chunkFixedServer<T>(items: T[], perSlide: number): T[][] {
+  if (items.length === 0) return [];
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += perSlide) {
+    out.push(items.slice(i, i + perSlide));
+  }
+  return out;
+}
+
+function bulletWeightServer(b: string): { slots: number; chars: number } {
+  const len = b.length;
+  const slots = 1 + Math.floor(Math.max(0, len - 105) / 105) * 0.75;
+  return { slots, chars: len };
+}
+
+function paginateSingleSlideServer(
+  slide: ReturnType<typeof normalizeSlide>,
+): Array<ReturnType<typeof normalizeSlide>> {
+  const layout = slide.layout;
+
+  if (layout === 'concept' || layout === 'summary') {
+    const bullets = expandBulletEntriesServer(slide.bullets || []);
+    const hasSub = Boolean(slide.subtitle?.trim());
+    const hasCallout = Boolean(slide.callout?.trim());
+    const chunks = chunkByWeightServer(
+      bullets,
+      bulletWeightServer,
+      { maxSlots: hasSub ? 4.5 : 5.2, maxChars: hasCallout ? 410 : 460 },
+      { maxSlots: 5.5, maxChars: 500 },
+    );
+    if (chunks.length <= 1) {
+      return bullets.length !== (slide.bullets || []).length ? [{ ...slide, bullets }] : [slide];
+    }
+    return chunks.map((chunk, idx) => ({
+      ...slide,
+      id: idx === 0 ? slide.id : `${slide.id}-p${idx + 1}`,
+      title: idx === 0 ? slide.title : contTitleServer(slide.title, idx),
+      subtitle: idx === 0 ? slide.subtitle : undefined,
+      bullets: chunk,
+      callout: idx === chunks.length - 1 ? slide.callout : undefined,
+      speakerNotes: idx === 0 ? slide.speakerNotes : undefined,
+    }));
+  }
+
+  if (layout === 'formula') {
+    const bullets = expandBulletEntriesServer(slide.bullets || []);
+    const chunks = chunkByWeightServer(
+      bullets,
+      bulletWeightServer,
+      { maxSlots: 3, maxChars: 240 },
+      { maxSlots: 5.2, maxChars: 480 },
+    );
+    if (chunks.length <= 1) return [slide];
+    return chunks.map((chunk, idx) =>
+      idx === 0
+        ? { ...slide, bullets: chunk, callout: undefined }
+        : normalizeSlide(
+            {
+              layout: 'concept',
+              kicker: slide.kicker || 'Formula Notes',
+              title: contTitleServer(`${slide.title} — Notes`, idx),
+              bullets: chunk,
+              callout: idx === chunks.length - 1 ? slide.callout : undefined,
+            },
+            idx,
+          ),
+    );
+  }
+
+  if (layout === 'two-column') {
+    const bullets = expandBulletEntriesServer(slide.bullets || []);
+    const hasRightBody = Boolean(slide.rightBody?.trim());
+    const chunks = chunkByWeightServer(
+      bullets,
+      bulletWeightServer,
+      { maxSlots: hasRightBody ? 3.5 : 4.5, maxChars: hasRightBody ? 240 : 310 },
+      { maxSlots: 5.2, maxChars: 480 },
+    );
+    if (chunks.length <= 1) return [slide];
+    return chunks.map((chunk, idx) =>
+      idx === 0
+        ? { ...slide, bullets: chunk, callout: undefined }
+        : normalizeSlide(
+            {
+              layout: 'concept',
+              kicker: slide.kicker,
+              title: contTitleServer(slide.title, idx),
+              bullets: chunk,
+              callout: idx === chunks.length - 1 ? slide.callout : undefined,
+            },
+            idx,
+          ),
+    );
+  }
+
+  if (layout === 'worked-example') {
+    const steps = slide.steps || [];
+    const chunks = chunkByWeightServer(
+      steps,
+      (st) => {
+        const total = (st.stepTitle?.length || 0) + (st.content?.length || 0);
+        const slots = 1 + (total > 130 ? 0.5 : 0) + (st.formula ? 0.2 : 0);
+        return { slots, chars: total };
+      },
+      { maxSlots: slide.callout ? 3.2 : 3.6, maxChars: 380 },
+      { maxSlots: 3.6, maxChars: 420 },
+    );
+    if (chunks.length <= 1) return [slide];
+    return chunks.map((chunk, idx) => ({
+      ...slide,
+      id: idx === 0 ? slide.id : `${slide.id}-p${idx + 1}`,
+      title: idx === 0 ? slide.title : contTitleServer(slide.title, idx),
+      subtitle: idx === 0 ? slide.subtitle : undefined,
+      steps: chunk,
+      callout: idx === chunks.length - 1 ? slide.callout : undefined,
+      speakerNotes: idx === 0 ? slide.speakerNotes : undefined,
+    }));
+  }
+
+  if (layout === 'table') {
+    const rows = slide.tableRows || [];
+    const chunks = chunkByWeightServer(
+      rows,
+      (row) => {
+        const rowLen = row.reduce((sum, cell) => sum + (cell?.length || 0), 0);
+        const slots = 1 + (rowLen > 105 ? 0.5 : 0) + (rowLen > 195 ? 0.5 : 0);
+        return { slots, chars: rowLen };
+      },
+      { maxSlots: 6, maxChars: 620 },
+      { maxSlots: 6.2, maxChars: 650 },
+    );
+    if (chunks.length <= 1) return [slide];
+    return chunks.map((chunk, idx) => ({
+      ...slide,
+      id: idx === 0 ? slide.id : `${slide.id}-p${idx + 1}`,
+      title: idx === 0 ? slide.title : contTitleServer(slide.title, idx),
+      tableRows: chunk,
+      tableNote: idx === chunks.length - 1 ? slide.tableNote : undefined,
+      callout: idx === chunks.length - 1 ? slide.callout : undefined,
+      speakerNotes: idx === 0 ? slide.speakerNotes : undefined,
+    }));
+  }
+
+  if (layout === 'comparison') {
+    const leftItems = slide.comparisonLeft?.items || [];
+    const rightItems = slide.comparisonRight?.items || [];
+    const maxLen = Math.max(leftItems.length, rightItems.length);
+    const paired = Array.from({ length: maxLen }, (_, i) => ({
+      left: leftItems[i],
+      right: rightItems[i],
+    }));
+    const chunks = chunkByWeightServer(
+      paired,
+      (p) => {
+        const longest = Math.max(p.left?.length || 0, p.right?.length || 0);
+        return { slots: 1 + (longest > 95 ? 0.5 : 0), chars: longest };
+      },
+      { maxSlots: 4.5, maxChars: 340 },
+      { maxSlots: 4.5, maxChars: 340 },
+    );
+    if (chunks.length <= 1) return [slide];
+    return chunks.map((chunk, idx) => ({
+      ...slide,
+      id: idx === 0 ? slide.id : `${slide.id}-p${idx + 1}`,
+      title: idx === 0 ? slide.title : contTitleServer(slide.title, idx),
+      comparisonLeft: slide.comparisonLeft
+        ? {
+            title: slide.comparisonLeft.title,
+            items: chunk.map((c) => c.left).filter((x): x is string => Boolean(x)),
+          }
+        : undefined,
+      comparisonRight: slide.comparisonRight
+        ? {
+            title: slide.comparisonRight.title,
+            items: chunk.map((c) => c.right).filter((x): x is string => Boolean(x)),
+          }
+        : undefined,
+      callout: idx === chunks.length - 1 ? slide.callout : undefined,
+      speakerNotes: idx === 0 ? slide.speakerNotes : undefined,
+    }));
+  }
+
+  if (layout === 'timeline' && (slide.timelineItems?.length || 0) > 5) {
+    const chunks = chunkFixedServer(slide.timelineItems || [], 5);
+    return chunks.map((chunk, idx) => ({
+      ...slide,
+      id: idx === 0 ? slide.id : `${slide.id}-p${idx + 1}`,
+      title: idx === 0 ? slide.title : contTitleServer(slide.title, idx),
+      timelineItems: chunk,
+      callout: idx === chunks.length - 1 ? slide.callout : undefined,
+    }));
+  }
+
+  if (layout === 'process-flow' && (slide.flowSteps?.length || 0) > 5) {
+    const chunks = chunkFixedServer(slide.flowSteps || [], 5);
+    return chunks.map((chunk, idx) => ({
+      ...slide,
+      id: idx === 0 ? slide.id : `${slide.id}-p${idx + 1}`,
+      title: idx === 0 ? slide.title : contTitleServer(slide.title, idx),
+      flowSteps: chunk,
+      callout: idx === chunks.length - 1 ? slide.callout : undefined,
+    }));
+  }
+
+  if (layout === 'kpi-grid' && (slide.stats?.length || 0) > 4) {
+    const chunks = chunkFixedServer(slide.stats || [], 4);
+    return chunks.map((chunk, idx) => ({
+      ...slide,
+      id: idx === 0 ? slide.id : `${slide.id}-p${idx + 1}`,
+      title: idx === 0 ? slide.title : contTitleServer(slide.title, idx),
+      stats: chunk,
+      callout: idx === chunks.length - 1 ? slide.callout : undefined,
+    }));
+  }
+
+  if ((layout === 'card-grid-3' || layout === 'card-grid-4') && slide.cards) {
+    const perSlide = layout === 'card-grid-3' ? 3 : 4;
+    if (slide.cards.length > perSlide) {
+      const chunks = chunkFixedServer(slide.cards, perSlide);
+      return chunks.map((chunk, idx) => ({
+        ...slide,
+        id: idx === 0 ? slide.id : `${slide.id}-p${idx + 1}`,
+        title: idx === 0 ? slide.title : contTitleServer(slide.title, idx),
+        cards: chunk,
+        callout: idx === chunks.length - 1 ? slide.callout : undefined,
+      }));
+    }
+  }
+
+  if (layout === 'mindmap' && slide.mindmapData && slide.mindmapData.branches.length > 6) {
+    const chunks = chunkFixedServer(slide.mindmapData.branches, 6);
+    return chunks.map((chunk, idx) => ({
+      ...slide,
+      id: idx === 0 ? slide.id : `${slide.id}-p${idx + 1}`,
+      title: idx === 0 ? slide.title : contTitleServer(slide.title, idx),
+      mindmapData: {
+        ...slide.mindmapData!,
+        branches: chunk,
+      },
+      callout: idx === chunks.length - 1 ? slide.callout : undefined,
+    }));
+  }
+
+  return [slide];
+}
+
+function paginateOverflowSlidesServer(
+  slides: Array<ReturnType<typeof normalizeSlide>>,
+): Array<ReturnType<typeof normalizeSlide>> {
+  const out: Array<ReturnType<typeof normalizeSlide>> = [];
+  for (const s of slides) {
+    out.push(...paginateSingleSlideServer(s));
+  }
+  return out;
 }
 
 type ExtractionUnit =
@@ -1302,31 +1676,32 @@ async function buildExtractionUnits(
   return { units };
 }
 
-const RICH_VISUAL_ELEMENTS_GUIDE = `RICH VISUAL DESIGN (choose the BEST layout automatically whenever preparing notes, explanations, or data — do NOT dump everything into plain bullet lists):
-- "table" (tableHeaders, tableRows, tableHeaderTone, tableNote): comparisons across 3+ attributes, structured facts, formulas vs units, chronological lists, exam weightage, species/element properties, grammar rules, or any tabular data.
-- "chart" (chartData: { type: "bar"|"horizontal-bar"|"line"|"area"|"pie"|"donut", unit, series: [{label, value}], sourceNote }): quantitative trends, percentages, distributions, comparisons, growth over years, topic weightage, composition/shares, or numerical data in the source. NEVER invent fake statistics when the source has real figures; use authentic textbook/historical values only when directly relevant.
+const RICH_VISUAL_ELEMENTS_GUIDE = `RICH VISUAL DESIGN & IMAGE REPLICATION (choose the BEST layout automatically — NEVER flatten image tables or mind maps into plain bullets, and NEVER skip points from long notes):
+- "table" (tableHeaders, tableRows, tableHeaderTone, tableNote): ALWAYS use "table" to replicate ANY table, grid, schedule, matrix, weightage chart, differences chart, or structured tabular notes shown in an uploaded image/PDF — preserve EVERY column header in tableHeaders and EVERY visible row cell-for-cell in tableRows (even 8–20+ rows; overflow rows shift cleanly to continuation table slides automatically).
+- "mindmap" (mindmapData: { center, subtitle, style: "radial"|"tree", branches: [{ title, detail, children, accent }] }): ALWAYS use "mindmap" whenever an uploaded image/PDF shows a mind map, concept map, spider diagram, classification tree, hierarchy, or radial notes diagram — OR whenever structuring a central concept into visual branches + sub-points helps a teacher explain cleanly on the board. Use style "tree" for top-down branching hierarchies/classifications, and "radial" for central hub-and-spokes diagrams.
+- "chart" (chartData: { type: "bar"|"horizontal-bar"|"line"|"area"|"pie"|"donut", unit, series: [{label, value}], sourceNote }): quantitative trends, percentages, distributions, comparisons, growth over years, topic weightage, composition/shares, or numerical graphs in the source.
 - "comparison" (comparisonLeft: {title, items}, comparisonRight: {title, items}): side-by-side "X vs Y" (e.g., Mitosis vs Meiosis, AC vs DC, Pros vs Cons, Old vs New).
-- "timeline" (timelineItems: [{label, title, body}]): historical events, stages, evolution, milestones, eras, or chronological sequences (3–5 points).
+- "timeline" (timelineItems: [{label, title, body}]): historical events, stages, evolution, milestones, eras, or chronological sequences.
 - "kpi-grid" (stats: [{value, label, detail}]): 2–4 standout constants, dates, percentages, articles, ratios, or headline exam numbers.
-- "process-flow" (flowSteps: [{badge, title, detail}]): step-by-step mechanisms, cycles, reactions, workflows, bill-to-law, algorithms, or solving frameworks (3–5 connected stages).
+- "process-flow" (flowSteps: [{badge, title, detail}]): step-by-step mechanisms, cycles, reactions, workflows, bill-to-law, algorithms, or solving frameworks.
 - "card-grid-3" / "card-grid-4" (cards: [{marker, title, body, accent}]): 3 or 4 pillars, laws, types, properties, classifications, or key pillars.
 - "two-column" (leftPanel: {eyebrow, title, body, variant}, rightHeading, rightBody, bullets): featured definition/concept box alongside detailed notes or examples.
 - "quote" (quoteText, quoteAttribution): famous laws, definitions, constitutional principles, or memorable one-line takeaways.
 - "formula" (formula, formulaCaption, bullets): core equations in LaTeX (without outer $).
 - "worked-example" (steps: [{stepTitle, content, formula}], callout): numerical problems and derivations.
-Mix visual layouts naturally across notes/revision/hybrid decks for an engaging, publication-grade classroom presentation.`;
+- OVERFLOW CONTINUATION RULE: If a topic/section in notes has many points (e.g., 7–15 points), include ALL of them cleanly in bullets (max 4–5 concise points per slide OR include them all cleanly so continuation "(Cont.)" slides carry overflow automatically without dropping ANY point).`;
 
 function getDeckTypeGuide(deckType: string): string {
   const guides: Record<string, string> = {
-    mcq: 'Create an MCQ Practice Deck. Turn EVERY extracted question into its own dedicated "mcq" slide with exact options A, B, C, D, original questionNumber, difficulty, examTag, correctAnswer (use printed answer if visible, or solve accurately if not), and a concise, helpful explanation. If the source also contains reference tables, charts, or formula sheets before/after questions, present those as "table", "chart", or "formula" slides.',
+    mcq: 'Create an MCQ Practice Deck. Turn EVERY extracted question into its own dedicated "mcq" slide with exact options A, B, C, D, original questionNumber, difficulty, examTag, correctAnswer (use printed answer if visible, or solve accurately if not), and a concise, helpful explanation. If the source contains reference tables, mind maps, charts, or formula sheets, replicate them faithfully as "table", "mindmap", "chart", or "formula" slides.',
     notes:
-      `Create a rich, visually varied Lecture Notes Deck. Instead of plain bullet lists on every slide, vary layouts naturally using "table", "chart", "comparison", "timeline", "kpi-grid", "process-flow", "card-grid-3", "card-grid-4", "two-column", "quote", and "formula" slides wherever they communicate the concept best. Keep text crisp for digital-board viewing.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
+      `Create a rich, visually varied Lecture Notes Deck. Replicate any image table faithfully as "table" and any mind map / concept tree faithfully as "mindmap". Vary layouts naturally across "mindmap", "table", "chart", "comparison", "timeline", "kpi-grid", "process-flow", "card-grid-3", "card-grid-4", "two-column", "quote", and "formula" slides without dropping any points.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
     hybrid:
-      `Create a Concept + Quiz Hybrid Deck. Teach core concepts using rich visual slides ("table", "chart", "comparison", "timeline", "kpi-grid", "process-flow", "card-grid-3"/"card-grid-4", "two-column", "formula") AND turn every extracted MCQ question into its own dedicated "mcq" slide with exact options A-D, correctAnswer, and explanation.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
+      `Create a Concept + Quiz Hybrid Deck. Teach core concepts using rich visual slides ("mindmap", "table", "chart", "comparison", "timeline", "kpi-grid", "process-flow", "card-grid-3"/"card-grid-4", "two-column", "formula") AND turn every extracted MCQ question into its own dedicated "mcq" slide with exact options A-D, correctAnswer, and explanation.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
     revision:
-      `Create a Rapid Revision Deck. Pack high-yield takeaways across visual "kpi-grid" stats, "table" cheat sheets, "comparison" contrasts, "process-flow" diagrams, "chart" weightage/trends, "timeline" sequences, "formula" highlights, and exam traps in "callout" boxes, plus any extracted MCQs.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
+      `Create a Rapid Revision Deck. Pack high-yield takeaways across visual "mindmap" concept trees, "kpi-grid" stats, "table" cheat sheets, "comparison" contrasts, "process-flow" diagrams, "chart" weightage/trends, "timeline" sequences, "formula" highlights, and exam traps in "callout" boxes, plus any extracted MCQs.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
     'worked-examples':
-      `Create a Worked Examples / Problem Set Deck. Break problems into "worked-example" slides with numbered "steps" and final answer in "callout", use "process-flow" for solving strategy, "table"/"chart" for input data or results, "formula" for governing equations, and "mcq" slides for practice questions.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
+      `Create a Worked Examples / Problem Set Deck. Break problems into "worked-example" slides with numbered "steps" and final answer in "callout", use "process-flow" for solving strategy, "mindmap" for formula/method trees, "table"/"chart" for input data or results, "formula" for governing equations, and "mcq" slides for practice questions.\n${RICH_VISUAL_ELEMENTS_GUIDE}`,
   };
   return guides[deckType] || guides.hybrid;
 }
@@ -1418,8 +1793,9 @@ const app = express();
 3. Put math formulas in valid LaTeX in the "formula" field (without outer $ delimiters). Never wrap text in markdown asterisks or #.
 4. ${fixedTarget ? `Target roughly ${fixedTarget} slides.` : 'AUTO MODE: Create as many slides as needed so EVERY SINGLE question and concept is included without skipping anything.'}
 5. Every "mcq" slide MUST include non-empty questionText, all 4 options A-D, questionNumber, ${includeAnswers ? 'correctAnswer, and explanation' : 'and a brief hint in explanation'}. For "Match the Following" (List-I / List-II) questions, include BOTH List-I and List-II lines separated by \\n inside questionText, and put the 4 matching code combinations inside options A-D. Never leave an MCQ slide blank or place answers only on a summary slide.
-6. ${includeSummary ? 'Include a concise final "summary" slide.' : ''}
-7. Deck format rule: ${getDeckTypeGuide(deckType)}`,
+6. Replicate any visible TABLE cell-for-cell using "layout": "table" (all headers & rows) and any MIND MAP / concept tree / spider diagram using "layout": "mindmap" with complete "mindmapData". For long notes (>5 bullets or >6 table rows), include ALL points so continuation slides preserve everything cleanly.
+7. ${includeSummary ? 'Include a concise final "summary" slide.' : ''}
+8. Deck format rule: ${getDeckTypeGuide(deckType)}`,
           input: inputContent,
           ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
           response_format: {
@@ -1438,9 +1814,10 @@ const app = express();
         return;
       }
 
-      const slides = rawSlides.map((s, idx) =>
+      const rawNormalized = rawSlides.map((s, idx) =>
         normalizeSlide((s ?? {}) as Record<string, unknown>, idx),
       );
+      const slides = paginateOverflowSlidesServer(rawNormalized);
       res.json({
         deckTitle: sanitizeString(parsedJson.deckTitle, 180) || 'Untitled Lecture Deck',
         deckSubtitle:
@@ -1605,7 +1982,8 @@ CRITICAL RULES:
               ? 'use the printed answer key (उत्तर) if shown or solve accurately for correctAnswer, with concise explanation'
               : 'include a short hint in explanation'
           }.
-7. Deck format style: ${getDeckTypeGuide(deckType)}`;
+7. If the page contains any TABLE (grid, syllabus table, comparison table, formula matrix, data rows) replicate it cell-for-cell using "layout": "table" with all headers & rows intact. If the page contains any MIND MAP, concept tree, spider diagram, or branching classification hierarchy, replicate it using "layout": "mindmap" with "mindmapData" ({ center, style: "radial" | "tree", branches: [{ title, detail, children }] }). Never compress a long note section by dropping points — emit all points across crisp continuation slides.
+8. Deck format style: ${getDeckTypeGuide(deckType)}`;
 
           const unitInput: Array<
             | { type: 'image'; mime_type: string; data: string }
@@ -1778,7 +2156,8 @@ CRITICAL RULES:
           nextStepLabel: 'Finalizing slides',
         });
 
-        const { slides: dedupedSlides, removed } = dedupeAndSortSlides(allSlides, deckType);
+        const { slides: dedupedRaw, removed } = dedupeAndSortSlides(allSlides, deckType);
+        const dedupedSlides = paginateOverflowSlidesServer(dedupedRaw);
         if (dedupedSlides.length === 0) {
           sendEvent('error', {
             message: 'No readable questions or notes could be extracted. Please try clearer files.',
@@ -1892,8 +2271,9 @@ Rules:
       }. NEVER include "(A) ... (B) ... (C) ... (D) ..." options inside questionText or questionTextHi — put options strictly in options / optionsHi arrays. For "Match the Following" (List-I / List-II) or multi-statement questions, include every line separated by \\n inside questionText and questionTextHi. Keep explanations concise (1-2 short sentences) so the JSON always completes cleanly. NEVER leave an MCQ blank or put its answer only on the summary slide. Include questionNumber and ${
         includeAnswers ? 'correctAnswer and a clear explanation' : 'a brief hint in explanation'
       }.
-7. ${includeSummary ? 'Include a concise final "summary" slide.' : 'No final summary slide is strictly required.'}
-8. Deck type requirement: ${getDeckTypeGuide(deckType)}`;
+7. If the source shows any TABLE, replicate ALL its columns and rows cell-for-cell using "layout": "table". If the source shows any MIND MAP, spider diagram, concept tree, or hierarchy branches (or a topic benefits from hierarchical breakdown), build a "layout": "mindmap" slide with complete "mindmapData". For long notes (>5 bullets or >6 table rows), include ALL points so continuation slides preserve everything cleanly without losing any point.
+8. ${includeSummary ? 'Include a concise final "summary" slide.' : 'No final summary slide is strictly required.'}
+9. Deck type requirement: ${getDeckTypeGuide(deckType)}`;
 
       const inputContent: Array<
         | { type: 'image'; mime_type: string; data: string }
@@ -2044,7 +2424,7 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
             jsonBuffer += ev.delta.text;
 
             const layoutMatches = jsonBuffer.match(
-              /"layout"\s*:\s*"(?:title|section|concept|two-column|card-grid-3|card-grid-4|table|chart|timeline|kpi-grid|process-flow|comparison|quote|closing|formula|mcq-bilingual-stacked|mcq-bilingual|mcq|worked-example|summary)"/g,
+              /"layout"\s*:\s*"(?:title|section|concept|two-column|card-grid-3|card-grid-4|table|chart|timeline|kpi-grid|process-flow|mindmap|comparison|quote|closing|formula|mcq-bilingual-stacked|mcq-bilingual|mcq|worked-example|summary)"/g,
             );
             const slidesDetected = layoutMatches ? layoutMatches.length : 0;
 
@@ -2184,6 +2564,8 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
         slides = translated.slides;
       }
 
+      slides = paginateOverflowSlidesServer(slides);
+
       sendEvent('complete', {
         deckTitle: sanitizeString(parsedJson.deckTitle, 180) || 'Untitled Lecture Deck',
         deckSubtitle:
@@ -2254,7 +2636,8 @@ CRITICAL RULES:
           ? 'use the printed answer key (उत्तर) if shown or solve accurately for correctAnswer, with concise explanation'
           : 'include a short hint in explanation'
       }.
-7. Deck format & rich visual elements style: ${getDeckTypeGuide(deckType)}`;
+7. Replicate any image TABLE cell-for-cell using "layout": "table" (all headers & rows) and any MIND MAP / concept tree / spider diagram using "layout": "mindmap" with complete "mindmapData". Never skip points in long notes — preserve every bullet/row cleanly.
+8. Deck format & rich visual elements style: ${getDeckTypeGuide(deckType)}`;
 
       const extractedSlides: Array<ReturnType<typeof normalizeSlide>> = [];
       let deckTitle = '';
@@ -2346,11 +2729,12 @@ CRITICAL RULES:
         extractedSlides.push(...pageSlides);
       }
 
+      const paginatedSlides = paginateOverflowSlidesServer(extractedSlides);
       res.json({
         deckTitle,
         deckSubtitle,
         subject: detectedSubject,
-        slides: extractedSlides,
+        slides: paginatedSlides,
         unitsProcessed: units.length,
       });
     } catch (err) {
@@ -2375,7 +2759,7 @@ CRITICAL RULES:
         ai.interactions.create({
           model,
           system_instruction:
-            'You are refining a single 16:9 digital-board presentation slide for a teacher. Apply the requested instruction cleanly while keeping text concise, classroom-readable, and free of markdown asterisks or hashes. Put LaTeX formulas inside the formula field without outer $ delimiters. You may convert the slide to ANY rich layout ("table", "chart" with bar/horizontal-bar/line/area/pie/donut, "timeline", "kpi-grid", "process-flow", "comparison", "card-grid-3", "card-grid-4", "two-column", "quote", "formula", "worked-example", "concept", "mcq", etc.) whenever the user asks for a table, chart, graph, timeline, flowchart, stats, comparison, or better visual layout; otherwise preserve the current layout.',
+            'You are refining a single 16:9 digital-board presentation slide for a teacher. Apply the requested instruction cleanly while keeping text concise, classroom-readable, and free of markdown asterisks or hashes. Put LaTeX formulas inside the formula field without outer $ delimiters. You may convert the slide to ANY rich layout ("table", "mindmap" with mindmapData: { center, subtitle, style: "radial"|"tree", branches: [{ title, detail, children }] }, "chart" with bar/horizontal-bar/line/area/pie/donut, "timeline", "kpi-grid", "process-flow", "comparison", "card-grid-3", "card-grid-4", "two-column", "quote", "formula", "worked-example", "concept", "mcq", etc.) whenever the user asks for a mind map, concept tree, table, chart, graph, timeline, flowchart, stats, comparison, or better visual layout; otherwise preserve the current layout.',
           input: `Current slide JSON:\n${JSON.stringify(slide).slice(0, 4000)}\n\nInstruction: ${instruction}`,
           ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
           response_format: {
@@ -2444,21 +2828,39 @@ CRITICAL RULES:
     }
   });
 
-  // Contextual slide generator: append 1-10 AI-crafted slides directly into an open Studio deck
+  // Contextual slide generator: append AI-crafted slides (from prompt and/or uploaded images/PDFs) into an open Studio deck
   app.post('/api/generate-slides-append', async (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const topicPrompt = sanitizeString(body.topicPrompt, 1500);
-      if (!topicPrompt) {
-        res.status(400).json({ error: 'Describe what slides you want to add.' });
+      const rawTopicPrompt = sanitizeString(body.topicPrompt, 2000);
+      const rawFiles = Array.isArray(body.images) ? body.images.slice(0, 8) : [];
+      const { units, error: unitErr } =
+        rawFiles.length > 0 ? await buildExtractionUnits(rawFiles) : { units: [], error: undefined };
+
+      if (unitErr) {
+        res.status(400).json({ error: unitErr });
         return;
       }
+      if (!rawTopicPrompt && units.length === 0) {
+        res.status(400).json({ error: 'Upload an image or describe what slides you want to add.' });
+        return;
+      }
+
+      const replicationFocus = sanitizeString(body.replicationFocus, 40) || 'auto';
+      const topicPrompt =
+        rawTopicPrompt ||
+        'Carefully inspect the uploaded image(s) and replicate every visible table, mind map, concept tree, diagram, flowchart, chart, formula, and note faithfully into clean, editable 16:9 slides.';
+
       const deckTitle = sanitizeString(body.deckTitle, 180) || 'Lecture Deck';
       const subject = sanitizeString(body.subject, 120) || 'General Studies';
       const deckType = ALLOWED_DECK_TYPES.has(String(body.deckType))
         ? String(body.deckType)
         : 'hybrid';
-      const count = Math.max(1, Math.min(10, Math.round(Number(body.count) || 3)));
+      const isAutoCount =
+        body.count === 'auto' || (body.count == null && units.length > 0);
+      const requestedCount = isAutoCount
+        ? null
+        : Math.max(1, Math.min(12, Math.round(Number(body.count) || 3)));
       const includeAnswers = body.includeAnswers !== false;
       const bilingualMcq = body.bilingualMcq === true;
       const bilingualLayoutName: 'mcq-bilingual' | 'mcq-bilingual-stacked' =
@@ -2468,32 +2870,64 @@ CRITICAL RULES:
         ? body.existingTitles.slice(-15).map((t) => sanitizeString(t, 100)).filter(Boolean)
         : [];
 
+      const focusInstructionMap: Record<string, string> = {
+        auto: 'Automatically choose the exact native slide layout that best replicates each visual in the uploaded image(s): "table" for any table/grid/matrix, "mindmap" for any mind map/spider diagram/concept tree, "process-flow" for flowcharts/cycles/mechanisms, "chart" for graphs/quantitative charts, "comparison" for X-vs-Y tables/columns, "timeline" for date/stage progressions, "kpi-grid"/"card-grid-3"/"card-grid-4" for metric/box grids, "formula"/"worked-example" for equations & derivations, and "mcq" for questions.',
+        table: 'PRIORITY REPLICATION MODE: Replicate the uploaded image content primarily as exact, cell-for-cell "table" layout slide(s) preserving EVERY column header in tableHeaders and EVERY row in tableRows verbatim without summarizing or dropping rows.',
+        mindmap: 'PRIORITY REPLICATION MODE: Replicate the uploaded image content primarily as structured "mindmap" layout slide(s) with complete mindmapData ({ center, subtitle, style: "radial" | "tree", branches: [{ title, detail, children, accent }] }). Use "tree" for top-down hierarchies and "radial" for central hub-and-spoke maps.',
+        'process-flow': 'PRIORITY REPLICATION MODE: Replicate the uploaded image diagram/steps primarily as structured "process-flow" slide(s) preserving every step/node in flowSteps ([{ badge, title, detail }]).',
+        chart: 'PRIORITY REPLICATION MODE: Replicate the uploaded graph/chart/numeric breakdown primarily as "chart" slide(s) with exact series labels, values, and unit in chartData.',
+        comparison: 'PRIORITY REPLICATION MODE: Replicate the uploaded image contrasts/columns primarily as "comparison" (comparisonLeft / comparisonRight) or "two-column" slide(s).',
+        mcq: `PRIORITY REPLICATION MODE: Extract every question in the uploaded image(s) into "${bilingualMcq ? bilingualLayoutName : 'mcq'}" slides with all 4 options A-D and answer/explanation.`,
+      };
+      const replicationDirective = focusInstructionMap[replicationFocus] || focusInstructionMap.auto;
+
       const ai = getGeminiClient();
       const systemInstruction = `You are expanding an existing classroom slide deck titled "${deckTitle}" (Subject: ${subject}).
-Generate EXACTLY ${count} crisp, publication-grade 16:9 slide(s) matching the teacher's request below.
-RULES:
+${
+  requestedCount
+    ? `Generate roughly ${requestedCount} crisp, publication-grade 16:9 slide(s)${units.length > 0 ? ' (or more if an uploaded table/diagram/note needs additional continuation slides to include 100% of visible items)' : ''}.`
+    : 'Generate as many crisp, publication-grade 16:9 slide(s) as needed so 100% of visible tables, mind maps, diagrams, formulas, and points from the uploaded image(s) are faithfully replicated without truncation.'
+}
+CRITICAL RULES:
 1. Do NOT generate a duplicate cover "title" slide unless explicitly requested. Output ready-to-insert content/visual/MCQ slides.
-2. ${RICH_VISUAL_ELEMENTS_GUIDE}
-3. For MCQ slides: ${
+2. ${units.length > 0 ? `${replicationDirective}\n` : ''}${RICH_VISUAL_ELEMENTS_GUIDE}
+3. Preserve the EXACT original language of any uploaded image/text (Hindi Devanagari stays clean Unicode Devanagari, English stays English) unless translation is requested or Bilingual MCQ mode is ON.
+4. For MCQ slides: ${
         bilingualMcq
           ? `use "layout": "${bilingualLayoutName}" with BOTH pure Unicode Devanagari Hindi (questionTextHi, optionsHi A-D, explanationHi) AND natural English (questionText, options A-D, explanation). Start questionNumber at ${startQuestionNumber} and increment sequentially.`
           : `use "layout": "mcq" with options A-D, start questionNumber at ${startQuestionNumber}, and ${
               includeAnswers ? 'include correctAnswer and concise explanation' : 'include a brief hint'
             }.`
       }
-4. Use clean plain text without markdown ** or # markers; put LaTeX math in "formula" without outer $.
-5. Deck style context: ${getDeckTypeGuide(deckType)}`;
+5. Use clean plain text without markdown ** or # markers; put LaTeX math in "formula" without outer $.
+6. Deck style context: ${getDeckTypeGuide(deckType)}`;
 
-      const userPrompt = `Existing slide titles in this deck (avoid duplicating): ${existingTitles.join(' | ') || '(none)'}
+      const inputContent: Array<
+        | { type: 'image'; mime_type: string; data: string }
+        | { type: 'document'; mime_type: string; data: string }
+        | { type: 'text'; text: string }
+      > = [];
 
-Teacher request to generate ${count} new slide(s):
-${topicPrompt}`;
+      for (const u of units) {
+        if (u.kind === 'image') {
+          inputContent.push({ type: 'image', mime_type: u.mimeType, data: u.base64 });
+        } else if (u.kind === 'pdf') {
+          inputContent.push({ type: 'document', mime_type: PDF_MIME, data: u.base64 });
+        } else {
+          inputContent.push({ type: 'text', text: `[Source: ${u.label}]\n${u.text}` });
+        }
+      }
+
+      inputContent.push({
+        type: 'text',
+        text: `Existing slide titles in this deck (avoid duplicating): ${existingTitles.join(' | ') || '(none)'}\n\nTeacher request${requestedCount ? ` (${requestedCount} slides target)` : ' (auto-match uploaded visuals)'}:\n${topicPrompt}`,
+      });
 
       const interaction = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
         ai.interactions.create({
           model,
           system_instruction: systemInstruction,
-          input: userPrompt,
+          input: inputContent,
           ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
           response_format: {
             type: 'text',
@@ -2507,13 +2941,15 @@ ${topicPrompt}`;
       const parsed = safeParseJsonObject(interaction.output_text || '');
       const rawSlides = parsed && Array.isArray(parsed.slides) ? parsed.slides : [];
       if (rawSlides.length === 0) {
-        res.status(502).json({ error: 'Could not generate additional slides. Try rephrasing.' });
+        res.status(502).json({ error: 'Could not generate slides from the input. Try adding a brief instruction.' });
         return;
       }
 
+      const maxBeforePagination =
+        units.length > 0 || isAutoCount ? 25 : requestedCount ?? 10;
       const stampedBase = Date.now();
       let slides = rawSlides
-        .slice(0, count)
+        .slice(0, maxBeforePagination)
         .map((s, idx) => {
           const normalized = normalizeSlide((s ?? {}) as Record<string, unknown>, idx, {
             preserveMissingTranslation: bilingualMcq,
@@ -2532,6 +2968,8 @@ ${topicPrompt}`;
         const translated = await ensureBilingualMcqSlides(ai, slides, bilingualLayoutName);
         slides = translated.slides;
       }
+
+      slides = paginateOverflowSlidesServer(slides);
 
       res.json({ slides });
     } catch (err) {

@@ -46,6 +46,9 @@ function deckHasDevanagari(deck: GeneratedDeck): boolean {
       ...(s.cards || []).flatMap((c) => [c.title, c.body]),
       ...(s.tableHeaders || []),
       ...(s.tableRows || []).flat(),
+      s.mindmapData?.center,
+      s.mindmapData?.subtitle,
+      ...(s.mindmapData?.branches || []).flatMap((b) => [b.title, b.detail, ...(b.children || [])]),
     ];
     return parts.some((p) => (p ? hasDevanagari(p) : false));
   });
@@ -1081,6 +1084,356 @@ export async function downloadPptx(deck: GeneratedDeck, showAnswers = true): Pro
           }
         });
       }
+      if (slide.callout) {
+        s.addShape('roundRect', {
+          x: marginX,
+          y: 5.98,
+          w: contentW,
+          h: 0.68,
+          rectRadius: 0.1,
+          fill: { color: calloutBg },
+          line: { color: calloutBorder, width: 1 },
+        });
+        s.addText(latexToReadable(slide.callout), {
+          x: marginX + 0.22,
+          y: 6.06,
+          w: contentW - 0.44,
+          h: 0.52,
+          fontFace: bodyFont,
+          fontSize: 12,
+          color: calloutText,
+          valign: 'middle',
+          fit: 'shrink',
+        });
+      }
+    } else if (slide.layout === 'mindmap') {
+      const mm = slide.mindmapData || {
+        center: slide.title || 'Core Topic',
+        subtitle: slide.subtitle || '',
+        style: 'radial' as const,
+        branches: [],
+      };
+      const isTree = mm.style === 'tree';
+      addStdHeader(
+        s,
+        theme,
+        slide.kicker || (isTree ? 'Concept Tree' : 'Mind Map'),
+        slide.title,
+        slide.showAccentRule,
+      );
+      const branches = (mm.branches || []).slice(0, 6);
+      const areaTop = 1.72;
+      const areaBottom = slide.callout ? 5.82 : 6.45;
+
+      if (isTree && branches.length > 0) {
+        const rootW = 4.2;
+        const rootH = mm.subtitle ? 0.84 : 0.64;
+        const rootX = marginX + (contentW - rootW) / 2;
+        const rootY = areaTop;
+        s.addShape('roundRect', {
+          x: rootX,
+          y: rootY,
+          w: rootW,
+          h: rootH,
+          rectRadius: 0.12,
+          fill: { color: primary },
+          line: { type: 'none' },
+        });
+        s.addText(mm.center || slide.title, {
+          x: rootX + 0.15,
+          y: rootY + 0.08,
+          w: rootW - 0.3,
+          h: mm.subtitle ? 0.38 : rootH - 0.16,
+          fontFace: displayFont,
+          fontSize: 15,
+          bold: true,
+          color: 'FFFFFF',
+          align: 'center',
+          valign: 'middle',
+          fit: 'shrink',
+        });
+        if (mm.subtitle) {
+          s.addText(mm.subtitle, {
+            x: rootX + 0.15,
+            y: rootY + 0.44,
+            w: rootW - 0.3,
+            h: 0.32,
+            fontFace: bodyFont,
+            fontSize: 10.5,
+            color: 'FFFFFF',
+            align: 'center',
+            fit: 'shrink',
+          });
+        }
+
+        const count = branches.length;
+        const gap = 0.2;
+        const cardW = (contentW - gap * (count - 1)) / count;
+        const railY = rootY + rootH + 0.22;
+        const cardY = railY + 0.22;
+        const cardH = Math.max(2.2, areaBottom - cardY);
+
+        // Vertical trunk
+        s.addShape('rect', {
+          x: marginX + contentW / 2 - 0.02,
+          y: rootY + rootH,
+          w: 0.04,
+          h: 0.22,
+          fill: { color: primary },
+          line: { type: 'none' },
+        });
+        if (count > 1) {
+          const firstCx = marginX + cardW / 2;
+          const lastCx = marginX + (count - 1) * (cardW + gap) + cardW / 2;
+          s.addShape('rect', {
+            x: firstCx,
+            y: railY - 0.015,
+            w: lastCx - firstCx,
+            h: 0.03,
+            fill: { color: border },
+            line: { type: 'none' },
+          });
+        }
+
+        branches.forEach((br, bIdx) => {
+          const cx = marginX + bIdx * (cardW + gap);
+          const col =
+            br.accent === 'secondary' || (br.accent !== 'primary' && bIdx % 2 === 1)
+              ? brandSecondary
+              : brandPrimary;
+          // Drop stem
+          s.addShape('rect', {
+            x: cx + cardW / 2 - 0.015,
+            y: railY,
+            w: 0.03,
+            h: 0.22,
+            fill: { color: col },
+            line: { type: 'none' },
+          });
+          s.addShape('roundRect', {
+            x: cx,
+            y: cardY,
+            w: cardW,
+            h: cardH,
+            rectRadius: 0.12,
+            fill: { color: surface },
+            line: { color: border, width: 0.9 },
+          });
+          s.addShape('rect', {
+            x: cx + 0.12,
+            y: cardY + 0.1,
+            w: cardW - 0.24,
+            h: 0.06,
+            fill: { color: col },
+            line: { type: 'none' },
+          });
+          s.addText(br.title, {
+            x: cx + 0.14,
+            y: cardY + 0.22,
+            w: cardW - 0.28,
+            h: 0.48,
+            fontFace: displayFont,
+            fontSize: count >= 5 ? 12 : 13.5,
+            bold: true,
+            color: col,
+            wrap: true,
+            fit: 'shrink',
+          });
+          const bodyParts: PptxGenJS.TextProps[] = [];
+          if (br.detail) {
+            bodyParts.push({
+              text: `${latexToReadable(br.detail)}\n`,
+              options: { color: muted, fontSize: 10.5, breakLine: true },
+            });
+          }
+          (br.children || []).slice(0, 5).forEach((ch) => {
+            bodyParts.push({
+              text: `${latexToReadable(ch)}\n`,
+              options: { bullet: true, color: text, fontSize: count >= 5 ? 10.5 : 11.5, breakLine: true },
+            });
+          });
+          if (bodyParts.length > 0) {
+            s.addText(bodyParts, {
+              x: cx + 0.14,
+              y: cardY + 0.74,
+              w: cardW - 0.28,
+              h: cardH - 0.86,
+              fontFace: bodyFont,
+              lineSpacingMultiple: 1.25,
+              valign: 'top',
+              wrap: true,
+              fit: 'shrink',
+            });
+          }
+        });
+      } else if (branches.length > 0) {
+        const leftCount = Math.ceil(branches.length / 2);
+        const leftList = branches.slice(0, leftCount).map((b, i) => ({ b, idx: i }));
+        const rightList = branches.slice(leftCount).map((b, i) => ({ b, idx: leftCount + i }));
+
+        const colW = 3.95;
+        const hubW = 2.9;
+        const hubH = mm.subtitle ? 1.5 : 1.15;
+        const hubX = marginX + (contentW - hubW) / 2;
+        const midY = (areaTop + areaBottom) / 2;
+        const hubY = midY - hubH / 2;
+
+        // Horizontal distribution bus + spoke connectors behind boxes
+        const leftBusX = marginX + colW + 0.28;
+        const rightBusX = marginX + contentW - colW - 0.28;
+        s.addShape('line', {
+          x: leftBusX,
+          y: midY,
+          w: hubX - leftBusX,
+          h: 0,
+          line: { color: primary, width: 1.8 },
+        });
+        if (rightList.length > 0) {
+          s.addShape('line', {
+            x: hubX + hubW,
+            y: midY,
+            w: rightBusX - (hubX + hubW),
+            h: 0,
+            line: { color: accent, width: 1.8 },
+          });
+        }
+
+        const drawColumn = (
+          list: Array<{ b: (typeof branches)[number]; idx: number }>,
+          x: number,
+          isLeft: boolean,
+        ) => {
+          if (list.length === 0) return;
+          const gapY = 0.2;
+          const totalAvail = areaBottom - areaTop;
+          const cardH = (totalAvail - gapY * (list.length - 1)) / list.length;
+          if (list.length > 1) {
+            const firstCy = areaTop + cardH / 2;
+            const lastCy = areaTop + (list.length - 1) * (cardH + gapY) + cardH / 2;
+            s.addShape('line', {
+              x: isLeft ? leftBusX : rightBusX,
+              y: firstCy,
+              w: 0,
+              h: lastCy - firstCy,
+              line: { color: border, width: 1.6 },
+            });
+          }
+          list.forEach(({ b, idx: bIdx }, i) => {
+            const cy = areaTop + i * (cardH + gapY);
+            const midCardY = cy + cardH / 2;
+            const col =
+              b.accent === 'secondary' || (b.accent !== 'primary' && bIdx % 2 === 1)
+                ? brandSecondary
+                : brandPrimary;
+
+            s.addShape('line', {
+              x: isLeft ? x + colW : rightBusX,
+              y: midCardY,
+              w: 0.28,
+              h: 0,
+              line: { color: col, width: 1.6 },
+            });
+
+            s.addShape('roundRect', {
+              x,
+              y: cy,
+              w: colW,
+              h: cardH,
+              rectRadius: 0.12,
+              fill: { color: surface },
+              line: { color: border, width: 0.9 },
+            });
+            s.addShape('rect', {
+              x,
+              y: cy + 0.14,
+              w: 0.06,
+              h: Math.max(0.4, cardH - 0.28),
+              fill: { color: col },
+              line: { type: 'none' },
+            });
+            s.addText(b.title, {
+              x: x + 0.18,
+              y: cy + 0.12,
+              w: colW - 0.3,
+              h: 0.38,
+              fontFace: displayFont,
+              fontSize: 13.5,
+              bold: true,
+              color: col,
+              fit: 'shrink',
+            });
+            const lines: PptxGenJS.TextProps[] = [];
+            if (b.detail) {
+              lines.push({
+                text: `${latexToReadable(b.detail)}\n`,
+                options: { color: muted, fontSize: 10.5, breakLine: true },
+              });
+            }
+            (b.children || []).slice(0, 4).forEach((ch) => {
+              lines.push({
+                text: `${latexToReadable(ch)}\n`,
+                options: { bullet: true, color: text, fontSize: 11, breakLine: true },
+              });
+            });
+            if (lines.length > 0) {
+              s.addText(lines, {
+                x: x + 0.18,
+                y: cy + 0.52,
+                w: colW - 0.3,
+                h: Math.max(0.45, cardH - 0.62),
+                fontFace: bodyFont,
+                lineSpacingMultiple: 1.22,
+                valign: 'top',
+                wrap: true,
+                fit: 'shrink',
+              });
+            }
+          });
+        };
+
+        drawColumn(leftList, marginX, true);
+        drawColumn(rightList, marginX + contentW - colW, false);
+
+        s.addShape('roundRect', {
+          x: hubX,
+          y: hubY,
+          w: hubW,
+          h: hubH,
+          rectRadius: 0.18,
+          fill: { color: primary },
+          line: { type: 'none' },
+        });
+        s.addText(mm.center || slide.title, {
+          x: hubX + 0.16,
+          y: hubY + 0.14,
+          w: hubW - 0.32,
+          h: mm.subtitle ? 0.65 : hubH - 0.28,
+          fontFace: displayFont,
+          fontSize: 16,
+          bold: true,
+          color: 'FFFFFF',
+          align: 'center',
+          valign: 'middle',
+          wrap: true,
+          fit: 'shrink',
+        });
+        if (mm.subtitle) {
+          s.addText(mm.subtitle, {
+            x: hubX + 0.16,
+            y: hubY + 0.82,
+            w: hubW - 0.32,
+            h: 0.52,
+            fontFace: bodyFont,
+            fontSize: 10.5,
+            color: 'FFFFFF',
+            align: 'center',
+            valign: 'top',
+            wrap: true,
+            fit: 'shrink',
+          });
+        }
+      }
+
       if (slide.callout) {
         s.addShape('roundRect', {
           x: marginX,
@@ -3227,6 +3580,297 @@ function renderSlideToCanvas(
         }
       });
     }
+  } else if (slide.layout === 'mindmap') {
+    const mm = slide.mindmapData || {
+      center: slide.title || 'Core Topic',
+      subtitle: slide.subtitle || '',
+      style: 'radial' as const,
+      branches: [],
+    };
+    const isTree = mm.style === 'tree';
+    const contentTopY = drawCanvasHeader(
+      ctx,
+      theme,
+      slide.kicker || (isTree ? 'Concept Tree' : 'Mind Map'),
+      slide.title,
+      logoImg,
+      slide.showAccentRule,
+    );
+    const branches = (mm.branches || []).slice(0, 6);
+    const areaTop = contentTopY + 10;
+    const areaBottom = slide.callout ? 416 : 478;
+
+    if (isTree && branches.length > 0) {
+      const rootW = 310;
+      const rootH = mm.subtitle ? 58 : 44;
+      const rootX = (PDF_W - rootW) / 2;
+      const rootY = areaTop;
+      drawRoundRect(ctx, rootX, rootY, rootW, rootH, 10);
+      ctx.fillStyle = theme.slideAccent;
+      ctx.fill();
+
+      const ctb = fitTextBlock(ctx, mm.center || slide.title, rootW - 28, 32, {
+        weight: '700',
+        family: displayFam,
+        maxFontSize: 14.5,
+        minFontSize: 10.5,
+        maxLines: 1,
+      });
+      drawFittedLines(
+        ctx,
+        ctb,
+        PDF_W / 2,
+        mm.subtitle ? rootY + 9 : rootY + (rootH - ctb.totalHeight) / 2,
+        '#FFFFFF',
+        { weight: '700', family: displayFam, align: 'center' },
+      );
+      if (mm.subtitle) {
+        const csb = fitTextBlock(ctx, mm.subtitle, rootW - 28, 20, {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: 10,
+          minFontSize: 8,
+          maxLines: 1,
+        });
+        drawFittedLines(ctx, csb, PDF_W / 2, rootY + 34, '#FFFFFF', {
+          family: bodyFam,
+          align: 'center',
+        });
+      }
+
+      const count = branches.length;
+      const gap = 14;
+      const totalW = 856;
+      const cardW = (totalW - gap * (count - 1)) / count;
+      const railY = rootY + rootH + 18;
+      const cardY = railY + 18;
+      const cardH = Math.max(150, areaBottom - cardY);
+
+      ctx.strokeStyle = theme.slideAccent;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(PDF_W / 2, rootY + rootH);
+      ctx.lineTo(PDF_W / 2, railY);
+      ctx.stroke();
+
+      if (count > 1) {
+        const firstCx = 52 + cardW / 2;
+        const lastCx = 52 + (count - 1) * (cardW + gap) + cardW / 2;
+        ctx.strokeStyle = theme.surfaceBorder;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(firstCx, railY);
+        ctx.lineTo(lastCx, railY);
+        ctx.stroke();
+      }
+
+      branches.forEach((br, bIdx) => {
+        const cx = 52 + bIdx * (cardW + gap);
+        const midX = cx + cardW / 2;
+        const col =
+          br.accent === 'secondary' || (br.accent !== 'primary' && bIdx % 2 === 1)
+            ? palette.accent
+            : palette.primary;
+
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(midX, railY);
+        ctx.lineTo(midX, cardY);
+        ctx.stroke();
+
+        drawRoundRect(ctx, cx, cardY, cardW, cardH, 10);
+        ctx.fillStyle = theme.surface;
+        ctx.fill();
+        ctx.strokeStyle = theme.surfaceBorder;
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+
+        ctx.fillStyle = col;
+        drawRoundRect(ctx, cx + 10, cardY + 8, cardW - 20, 4, 2);
+        ctx.fill();
+
+        const tb = fitTextBlock(ctx, br.title, cardW - 24, 38, {
+          weight: '700',
+          family: displayFam,
+          maxFontSize: count >= 5 ? 11.5 : 13,
+          minFontSize: 9.5,
+          maxLines: 2,
+        });
+        drawFittedLines(ctx, tb, cx + 12, cardY + 19, col, { weight: '700', family: displayFam });
+
+        let cy = cardY + 23 + tb.totalHeight;
+        if (br.detail) {
+          const db = fitTextBlock(ctx, br.detail, cardW - 24, 34, {
+            weight: '400',
+            family: bodyFam,
+            maxFontSize: 10.2,
+            minFontSize: 8.5,
+            maxLines: 2,
+          });
+          drawFittedLines(ctx, db, cx + 12, cy, theme.textMuted, { family: bodyFam });
+          cy += db.totalHeight + 6;
+        }
+        for (const ch of (br.children || []).slice(0, 5)) {
+          if (cy > cardY + cardH - 16) break;
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(cx + 15, cy + 6, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+          const cb = fitTextBlock(ctx, latexToReadable(ch), cardW - 34, 32, {
+            weight: '400',
+            family: bodyFam,
+            maxFontSize: count >= 5 ? 10 : 11,
+            minFontSize: 8.5,
+            maxLines: 2,
+          });
+          drawFittedLines(ctx, cb, cx + 23, cy, theme.text, { family: bodyFam });
+          cy += Math.max(18, cb.totalHeight + 5);
+        }
+      });
+    } else if (branches.length > 0) {
+      const leftCount = Math.ceil(branches.length / 2);
+      const leftList = branches.slice(0, leftCount).map((b, i) => ({ b, idx: i }));
+      const rightList = branches.slice(leftCount).map((b, i) => ({ b, idx: leftCount + i }));
+
+      const colW = 285;
+      const hubW = 210;
+      const hubH = mm.subtitle ? 108 : 82;
+      const hubX = (PDF_W - hubW) / 2;
+      const midY = (areaTop + areaBottom) / 2;
+      const hubY = midY - hubH / 2;
+
+      const drawSide = (list: Array<{ b: (typeof branches)[number]; idx: number }>, x: number, isLeft: boolean) => {
+        if (list.length === 0) return;
+        const gapY = 14;
+        const totalAvail = areaBottom - areaTop;
+        const cardH = (totalAvail - gapY * (list.length - 1)) / list.length;
+
+        list.forEach(({ b, idx: bIdx }, i) => {
+          const cy = areaTop + i * (cardH + gapY);
+          const midCardY = cy + cardH / 2;
+          const col =
+            b.accent === 'secondary' || (b.accent !== 'primary' && bIdx % 2 === 1)
+              ? palette.accent
+              : palette.primary;
+
+          // Curved Bézier spoke
+          ctx.save();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.2;
+          ctx.globalAlpha = 0.72;
+          ctx.beginPath();
+          if (isLeft) {
+            ctx.moveTo(hubX, midY);
+            ctx.bezierCurveTo(hubX - 28, midY, x + colW + 28, midCardY, x + colW, midCardY);
+          } else {
+            ctx.moveTo(hubX + hubW, midY);
+            ctx.bezierCurveTo(hubX + hubW + 28, midY, x - 28, midCardY, x, midCardY);
+          }
+          ctx.stroke();
+          ctx.restore();
+
+          drawRoundRect(ctx, x, cy, colW, cardH, 10);
+          ctx.fillStyle = theme.surface;
+          ctx.fill();
+          ctx.strokeStyle = theme.surfaceBorder;
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(x + 14, cy + 19, 4, 0, Math.PI * 2);
+          ctx.fill();
+
+          const tb = fitTextBlock(ctx, b.title, colW - 38, 28, {
+            weight: '700',
+            family: displayFam,
+            maxFontSize: branches.length > 4 ? 12 : 13,
+            minFontSize: 9.5,
+            maxLines: 1,
+          });
+          drawFittedLines(ctx, tb, x + 24, cy + 12, col, { weight: '700', family: displayFam });
+
+          let py = cy + 15 + tb.totalHeight;
+          if (b.detail) {
+            const db = fitTextBlock(ctx, b.detail, colW - 34, 28, {
+              weight: '400',
+              family: bodyFam,
+              maxFontSize: 10.2,
+              minFontSize: 8.5,
+              maxLines: 2,
+            });
+            drawFittedLines(ctx, db, x + 24, py, theme.textMuted, { family: bodyFam });
+            py += db.totalHeight + 4;
+          }
+          for (const ch of (b.children || []).slice(0, 4)) {
+            if (py > cy + cardH - 14) break;
+            const cb = fitTextBlock(ctx, `• ${latexToReadable(ch)}`, colW - 34, 26, {
+              weight: '400',
+              family: bodyFam,
+              maxFontSize: branches.length > 4 ? 10 : 11,
+              minFontSize: 8.5,
+              maxLines: 1,
+            });
+            drawFittedLines(ctx, cb, x + 24, py, theme.text, { family: bodyFam });
+            py += Math.max(15, cb.totalHeight + 3);
+          }
+        });
+      };
+
+      drawSide(leftList, 52, true);
+      drawSide(rightList, PDF_W - 52 - colW, false);
+
+      drawRoundRect(ctx, hubX, hubY, hubW, hubH, 14);
+      ctx.fillStyle = theme.slideAccent;
+      ctx.fill();
+
+      const ctb = fitTextBlock(ctx, mm.center || slide.title, hubW - 26, 56, {
+        weight: '700',
+        family: displayFam,
+        maxFontSize: 15,
+        minFontSize: 11,
+        maxLines: 3,
+      });
+      drawFittedLines(
+        ctx,
+        ctb,
+        PDF_W / 2,
+        mm.subtitle ? hubY + 18 : hubY + (hubH - ctb.totalHeight) / 2,
+        '#FFFFFF',
+        { weight: '700', family: displayFam, align: 'center' },
+      );
+      if (mm.subtitle) {
+        const csb = fitTextBlock(ctx, mm.subtitle, hubW - 26, 36, {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: 10.5,
+          minFontSize: 8.5,
+          maxLines: 2,
+        });
+        drawFittedLines(ctx, csb, PDF_W / 2, hubY + 24 + ctb.totalHeight, '#FFFFFF', {
+          family: bodyFam,
+          align: 'center',
+        });
+      }
+    }
+
+    if (slide.callout) {
+      drawRoundRect(ctx, 52, 428, 856, 52, 10);
+      ctx.fillStyle = theme.calloutBg;
+      ctx.fill();
+      const cb = fitTextBlock(ctx, latexToReadable(slide.callout), 818, 38, {
+        weight: '500',
+        family: bodyFam,
+        maxFontSize: 11.5,
+        minFontSize: 9,
+        maxLines: 2,
+      });
+      drawFittedLines(ctx, cb, 72, 428 + (52 - cb.totalHeight) / 2, theme.calloutText, {
+        weight: '500',
+        family: bodyFam,
+      });
+    }
   } else if (slide.layout === 'image-text') {
     const contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
     const imgX = 52;
@@ -4248,6 +4892,79 @@ export function generateSlideSvg(
       <line x1="168" y1="780" x2="1752" y2="780" stroke="${theme.surfaceBorder}" stroke-width="2"/>
       ${bars}
       ${ch.sourceNote ? `<text x="104" y="924" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml(ch.sourceNote)}</text>` : ''}
+      <line x1="0" y1="992" x2="1920" y2="992" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
+      <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml([footerText || instituteName, classLabel].filter(Boolean).join('  ·  '))}</text>
+      <text x="1816" y="1038" text-anchor="end" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${safeIdx + 1} / ${deck.slides.length}</text>
+    `;
+  } else if (slide.layout === 'mindmap' && slide.mindmapData) {
+    const mm = slide.mindmapData;
+    const branches = (mm.branches || []).slice(0, 6);
+    const isTree = mm.style === 'tree';
+    let nodesSvg = '';
+    if (isTree && branches.length > 0) {
+      const cardW = (1712 - 28 * (branches.length - 1)) / branches.length;
+      const centers = branches.map((_, i) => 104 + i * (cardW + 28) + cardW / 2);
+      nodesSvg = `
+        <rect x="660" y="210" width="600" height="106" rx="18" fill="${theme.slideAccent}"/>
+        <text x="960" y="${mm.subtitle ? '258' : '274'}" text-anchor="middle" font-family="${displayFam}" font-size="30" font-weight="700" fill="#FFFFFF">${escapeXml(mm.center || slide.title)}</text>
+        ${mm.subtitle ? `<text x="960" y="294" text-anchor="middle" font-family="${bodyFam}" font-size="20" fill="#FFFFFF" opacity="0.9">${escapeXml(mm.subtitle)}</text>` : ''}
+        <line x1="960" y1="316" x2="960" y2="364" stroke="${theme.slideAccent}" stroke-width="4"/>
+        ${branches.length > 1 ? `<line x1="${centers[0]}" y1="364" x2="${centers[centers.length - 1]}" y2="364" stroke="${theme.surfaceBorder}" stroke-width="4"/>` : ''}
+        ${branches
+          .map((br, bIdx) => {
+            const cx = 104 + bIdx * (cardW + 28);
+            const col = br.accent === 'secondary' || (br.accent !== 'primary' && bIdx % 2 === 1) ? theme.secondaryAccent : theme.slideAccent;
+            const childLines = (br.children || [])
+              .slice(0, 4)
+              .map((ch, cIdx) => `<text x="${cx + 22}" y="${516 + cIdx * 42}" font-family="${bodyFam}" font-size="21" fill="${theme.text}">• ${escapeXml(ch)}</text>`)
+              .join('\n');
+            return `<line x1="${centers[bIdx]}" y1="364" x2="${centers[bIdx]}" y2="410" stroke="${col}" stroke-width="4"/>
+              <rect x="${cx}" y="410" width="${cardW}" height="520" rx="18" fill="${theme.surface}" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
+              <rect x="${cx + 16}" y="424" width="${cardW - 32}" height="7" rx="3.5" fill="${col}"/>
+              <text x="${cx + 22}" y="468" font-family="${displayFam}" font-size="25" font-weight="700" fill="${col}">${escapeXml(br.title)}</text>
+              ${childLines}`;
+          })
+          .join('\n')}
+      `;
+    } else if (branches.length > 0) {
+      const leftCount = Math.ceil(branches.length / 2);
+      const leftList = branches.slice(0, leftCount).map((b, i) => ({ b, idx: i }));
+      const rightList = branches.slice(leftCount).map((b, i) => ({ b, idx: leftCount + i }));
+      const drawSideSvg = (list: Array<{ b: (typeof branches)[number]; idx: number }>, x: number, isLeft: boolean) => {
+        if (list.length === 0) return '';
+        const cardH = (710 - 24 * (list.length - 1)) / list.length;
+        return list
+          .map(({ b, idx: bIdx }, i) => {
+            const cy = 225 + i * (cardH + 24);
+            const midCardY = cy + cardH / 2;
+            const col = b.accent === 'secondary' || (b.accent !== 'primary' && bIdx % 2 === 1) ? theme.secondaryAccent : theme.slideAccent;
+            const path = isLeft
+              ? `M 760 580 C 700 580, 680 ${midCardY}, 624 ${midCardY}`
+              : `M 1160 580 C 1220 580, 1240 ${midCardY}, 1296 ${midCardY}`;
+            const childText = (b.children || [])
+              .slice(0, 3)
+              .map((ch, cIdx) => `<text x="${x + 34}" y="${cy + 90 + cIdx * 36}" font-family="${bodyFam}" font-size="21" fill="${theme.text}">• ${escapeXml(ch)}</text>`)
+              .join('\n');
+            return `<path d="${path}" fill="none" stroke="${col}" stroke-width="4" stroke-opacity="0.7"/>
+              <rect x="${x}" y="${cy}" width="520" height="${cardH}" rx="18" fill="${theme.surface}" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
+              <circle cx="${x + 24}" cy="${cy + 40}" r="6" fill="${col}"/>
+              <text x="${x + 42}" y="${cy + 48}" font-family="${displayFam}" font-size="25" font-weight="700" fill="${col}">${escapeXml(b.title)}</text>
+              ${childText}`;
+          })
+          .join('\n');
+      };
+      nodesSvg = `
+        ${drawSideSvg(leftList, 104, true)}
+        ${drawSideSvg(rightList, 1296, false)}
+        <rect x="760" y="485" width="400" height="190" rx="26" fill="${theme.slideAccent}"/>
+        <text x="960" y="${mm.subtitle ? '568' : '590'}" text-anchor="middle" font-family="${displayFam}" font-size="30" font-weight="700" fill="#FFFFFF">${escapeXml(mm.center || slide.title)}</text>
+        ${mm.subtitle ? `<text x="960" y="616" text-anchor="middle" font-family="${bodyFam}" font-size="20" fill="#FFFFFF" opacity="0.9">${escapeXml(mm.subtitle)}</text>` : ''}
+      `;
+    }
+    body = `
+      ${slide.kicker ? `<text x="104" y="88" font-family="${bodyFam}" font-size="22" font-weight="600" fill="${theme.slideAccent}">${escapeXml(slide.kicker)}</text>` : ''}
+      <text x="104" y="148" font-family="${displayFam}" font-size="48" font-weight="700" fill="${theme.text}">${escapeXml(slide.title)}</text>
+      ${nodesSvg}
       <line x1="0" y1="992" x2="1920" y2="992" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
       <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml([footerText || instituteName, classLabel].filter(Boolean).join('  ·  '))}</text>
       <text x="1816" y="1038" text-anchor="end" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${safeIdx + 1} / ${deck.slides.length}</text>

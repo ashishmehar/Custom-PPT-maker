@@ -7,6 +7,8 @@ import {
   Copy,
   Eye,
   EyeOff,
+  FileText,
+  ImagePlus,
   KeyRound,
   Languages,
   ListOrdered,
@@ -19,12 +21,28 @@ import {
   StickyNote,
   Trash2,
   Undo2,
+  Upload,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GeneratedDeck, McqOption, Slide, SlideLayout } from '../types/deck';
+import {
+  ChangeEvent,
+  ClipboardEvent,
+  DragEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  GeneratedDeck,
+  McqOption,
+  Slide,
+  SlideLayout,
+  UploadedNoteImage,
+} from '../types/deck';
 import SlideCanvas from './SlideCanvas';
 import ResponsiveSlideFrame from './ResponsiveSlideFrame';
 import {
@@ -35,6 +53,69 @@ import {
   needsBilingualTranslation,
   normalizeFontScale,
 } from '../utils/mcqHelpers';
+import { convertPdfToImages } from '../utils/pdfToImages';
+import {
+  paginateOverflowSlides,
+  paginateSingleSlide,
+  slideHasOverflow,
+} from '../utils/slidePagination';
+
+async function optimizeStudioImage(file: File): Promise<{
+  dataUrl: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  sizeBytes: number;
+}> {
+  const rawUrl: string = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Failed to read image'));
+    reader.readAsDataURL(file);
+  });
+  if (file.size <= 450 * 1024) {
+    return {
+      dataUrl: rawUrl,
+      mimeType: (file.type || 'image/png') as 'image/jpeg' | 'image/png' | 'image/webp',
+      sizeBytes: file.size,
+    };
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 2000;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const targetW = Math.max(1, Math.round(img.width * scale));
+      const targetH = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve({
+          dataUrl: rawUrl,
+          mimeType: (file.type || 'image/png') as 'image/jpeg' | 'image/png' | 'image/webp',
+          sizeBytes: file.size,
+        });
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const jpegUrl = canvas.toDataURL('image/jpeg', 0.88);
+      resolve({
+        dataUrl: jpegUrl,
+        mimeType: 'image/jpeg',
+        sizeBytes: Math.round(((jpegUrl.length - 23) * 3) / 4),
+      });
+    };
+    img.onerror = () =>
+      resolve({
+        dataUrl: rawUrl,
+        mimeType: (file.type || 'image/png') as 'image/jpeg' | 'image/png' | 'image/webp',
+        sizeBytes: file.size,
+      });
+    img.src = rawUrl;
+  });
+}
 
 interface SlideStudioViewProps {
   deck: GeneratedDeck;
@@ -55,6 +136,7 @@ const LAYOUT_OPTIONS: Array<{ value: SlideLayout; label: string }> = [
   { value: 'timeline', label: 'Timeline / Milestones' },
   { value: 'kpi-grid', label: 'KPI / Key Stats' },
   { value: 'process-flow', label: 'Process Flow / Diagram' },
+  { value: 'mindmap', label: 'M · Mind Map / Concept Tree' },
   { value: 'image-text', label: 'H · Image + Text' },
   { value: 'quote', label: 'I · Quote / Takeaway' },
   { value: 'comparison', label: 'J · Comparison' },
@@ -96,10 +178,17 @@ export default function SlideStudioView({
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [showAiAppendModal, setShowAiAppendModal] = useState(false);
   const [aiAppendPrompt, setAiAppendPrompt] = useState('');
-  const [aiAppendCount, setAiAppendCount] = useState(3);
+  const [aiAppendImages, setAiAppendImages] = useState<UploadedNoteImage[]>([]);
+  const [aiAppendReplicationFocus, setAiAppendReplicationFocus] = useState<
+    'auto' | 'table' | 'mindmap' | 'process-flow' | 'chart' | 'comparison' | 'mcq'
+  >('auto');
+  const [aiAppendCount, setAiAppendCount] = useState<number | 'auto'>(3);
   const [aiAppendBilingual, setAiAppendBilingual] = useState(false);
   const [isAiAppending, setIsAiAppending] = useState(false);
+  const [isConvertingAiPdf, setIsConvertingAiPdf] = useState(false);
+  const [isAiAppendDragging, setIsAiAppendDragging] = useState(false);
   const [aiAppendError, setAiAppendError] = useState<string | null>(null);
+  const aiAppendFileRef = useRef<HTMLInputElement>(null);
 
   // Undo / Redo history stack (up to 40 deck snapshots)
   const [historyPast, setHistoryPast] = useState<GeneratedDeck[]>([]);
@@ -235,7 +324,19 @@ export default function SlideStudioView({
             const idx = Math.min(cur, Math.max(0, deck.slides.length - 1));
             const src = deck.slides[idx];
             if (!src) return cur;
-            const clone: Slide = { ...src, id: `slide-${Date.now()}-dup` };
+            const clone: Slide = {
+              ...src,
+              id: `slide-${Date.now()}-dup`,
+              mindmapData: src.mindmapData
+                ? {
+                    ...src.mindmapData,
+                    branches: src.mindmapData.branches.map((b) => ({
+                      ...b,
+                      children: b.children ? [...b.children] : undefined,
+                    })),
+                  }
+                : undefined,
+            };
             const nextSlides = [
               ...deck.slides.slice(0, idx + 1),
               clone,
@@ -485,6 +586,25 @@ export default function SlideStudioView({
         ],
       };
     }
+    if (layout === 'mindmap') {
+      return {
+        id,
+        layout,
+        kicker: 'Mind Map',
+        title: 'Concept Map Overview',
+        mindmapData: {
+          center: 'Core Topic',
+          subtitle: 'Key branches & hierarchy',
+          style: 'radial',
+          branches: [
+            { title: 'Branch 1', detail: 'Definition & scope', children: ['Key fact A', 'Key fact B'], accent: 'primary' },
+            { title: 'Branch 2', detail: 'Core mechanism', children: ['Step or rule 1', 'Step or rule 2'], accent: 'secondary' },
+            { title: 'Branch 3', detail: 'Applications', children: ['Use case 1', 'Use case 2'], accent: 'primary' },
+            { title: 'Branch 4', detail: 'Exceptions & tips', children: ['Important caveat'], accent: 'secondary' },
+          ],
+        },
+      };
+    }
     if (layout === 'image-text') {
       return {
         id,
@@ -579,6 +699,20 @@ export default function SlideStudioView({
       patch.stats = template.stats;
     } else if (newLayout === 'process-flow' && !src.flowSteps?.length) {
       patch.flowSteps = template.flowSteps;
+    } else if (newLayout === 'mindmap' && !src.mindmapData?.branches?.length) {
+      patch.mindmapData = {
+        center: src.title || template.mindmapData!.center,
+        subtitle: src.subtitle || template.mindmapData!.subtitle,
+        style: 'radial',
+        branches:
+          src.bullets && src.bullets.length > 0
+            ? src.bullets.slice(0, 6).map((b, bIdx) => ({
+                title: `Point ${bIdx + 1}`,
+                detail: b,
+                accent: bIdx % 2 === 0 ? 'primary' : 'secondary',
+              }))
+            : template.mindmapData!.branches,
+      };
     } else if (newLayout === 'comparison' && (!src.comparisonLeft || !src.comparisonRight)) {
       if (!src.comparisonLeft) patch.comparisonLeft = template.comparisonLeft;
       if (!src.comparisonRight) patch.comparisonRight = template.comparisonRight;
@@ -649,6 +783,15 @@ export default function SlideStudioView({
       timelineItems: src.timelineItems ? src.timelineItems.map((t) => ({ ...t })) : undefined,
       stats: src.stats ? src.stats.map((st) => ({ ...st })) : undefined,
       flowSteps: src.flowSteps ? src.flowSteps.map((fs) => ({ ...fs })) : undefined,
+      mindmapData: src.mindmapData
+        ? {
+            ...src.mindmapData,
+            branches: src.mindmapData.branches.map((b) => ({
+              ...b,
+              children: b.children ? [...b.children] : undefined,
+            })),
+          }
+        : undefined,
       leftPanel: src.leftPanel ? { ...src.leftPanel } : undefined,
       comparisonLeft: src.comparisonLeft
         ? { ...src.comparisonLeft, items: [...src.comparisonLeft.items] }
@@ -686,6 +829,27 @@ export default function SlideStudioView({
     const nextSlides = deck.slides.filter((_, i) => i !== idx);
     commitDeckUpdate({ ...deck, slides: nextSlides, updatedAt: new Date().toISOString() });
     setSelectedIndex(Math.max(0, Math.min(idx, nextSlides.length - 1)));
+  };
+
+  const handleSplitOverflowSlide = (idx: number) => {
+    const src = deck.slides[idx];
+    if (!src) return;
+    const parts = paginateSingleSlide(src);
+    if (parts.length <= 1) return;
+    const nextSlides = [
+      ...deck.slides.slice(0, idx),
+      ...parts,
+      ...deck.slides.slice(idx + 1),
+    ];
+    commitDeckUpdate({
+      ...deck,
+      slides: nextSlides,
+      updatedAt: new Date().toISOString(),
+    });
+    setTranslateNotice({
+      tone: 'ok',
+      text: `Shifted overflowing points across ${parts.length} clean slides.`,
+    });
   };
 
   const handleTranslateBilingual = async (scope: 'current' | 'all') => {
@@ -826,8 +990,105 @@ export default function SlideStudioView({
     });
   };
 
+  const ingestAiAppendFiles = async (fileList: FileList | File[] | null) => {
+    if (!fileList) return;
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    setAiAppendError(null);
+    const maxStudioFiles = 6;
+    const remaining = maxStudioFiles - aiAppendImages.length;
+    if (remaining <= 0) {
+      setAiAppendError(`You can attach up to ${maxStudioFiles} images or pages at once.`);
+      return;
+    }
+
+    const acceptedImage = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const next: UploadedNoteImage[] = [];
+    for (const file of files.slice(0, remaining)) {
+      if (file.size > 15 * 1024 * 1024) {
+        setAiAppendError(`"${file.name}" exceeds the 15 MB limit.`);
+        continue;
+      }
+      const lower = file.name.toLowerCase();
+      if (acceptedImage.has(file.type)) {
+        try {
+          const opt = await optimizeStudioImage(file);
+          next.push({
+            id: `ai-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name || 'Pasted image',
+            kind: 'image',
+            mimeType: opt.mimeType,
+            dataUrl: opt.dataUrl,
+            sizeBytes: opt.sizeBytes,
+          });
+        } catch {
+          setAiAppendError(`Could not read image "${file.name}".`);
+        }
+      } else if (file.type === 'application/pdf' || lower.endsWith('.pdf')) {
+        setIsConvertingAiPdf(true);
+        try {
+          const roomLeft = Math.max(1, maxStudioFiles - aiAppendImages.length - next.length);
+          const { pages } = await convertPdfToImages(file, Math.min(6, roomLeft));
+          pages.forEach((pg) => {
+            next.push({
+              id: `ai-pdf-${Date.now()}-${pg.pageNumber}-${Math.random().toString(36).slice(2, 6)}`,
+              name: `${file.name} (p.${pg.pageNumber})`,
+              kind: 'image',
+              mimeType: pg.mimeType,
+              dataUrl: pg.dataUrl,
+              sizeBytes: pg.sizeBytes,
+              fromPdf: file.name,
+              pageNumber: pg.pageNumber,
+            });
+          });
+        } catch {
+          setAiAppendError(`Could not extract pages from "${file.name}". Try uploading PNG/JPG screenshots.`);
+        } finally {
+          setIsConvertingAiPdf(false);
+        }
+      } else {
+        setAiAppendError('Supported formats: PNG, JPEG, WEBP, or PDF.');
+      }
+    }
+
+    if (next.length > 0) {
+      setAiAppendImages((prev) => [...prev, ...next].slice(0, maxStudioFiles));
+      if (aiAppendImages.length === 0 && aiAppendCount === 3) {
+        setAiAppendCount('auto');
+      }
+    }
+  };
+
+  const handleAiAppendFileInput = async (e: ChangeEvent<HTMLInputElement>) => {
+    await ingestAiAppendFiles(e.target.files);
+    if (aiAppendFileRef.current) aiAppendFileRef.current.value = '';
+  };
+
+  const handleAiAppendPaste = async (e: ClipboardEvent<HTMLDivElement>) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const pastedImages: File[] = [];
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) pastedImages.push(f);
+      }
+    }
+    if (pastedImages.length > 0) {
+      e.preventDefault();
+      await ingestAiAppendFiles(pastedImages);
+    }
+  };
+
+  const handleAiAppendDrop = async (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsAiAppendDragging(false);
+    await ingestAiAppendFiles(e.dataTransfer.files);
+  };
+
   const handleGenerateAppendSlides = async () => {
-    if (!aiAppendPrompt.trim() || isAiAppending) return;
+    if ((!aiAppendPrompt.trim() && aiAppendImages.length === 0) || isAiAppending || isConvertingAiPdf) {
+      return;
+    }
     setIsAiAppending(true);
     setAiAppendError(null);
     try {
@@ -837,6 +1098,8 @@ export default function SlideStudioView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           topicPrompt: aiAppendPrompt.trim(),
+          images: aiAppendImages.map((img) => ({ name: img.name, dataUrl: img.dataUrl })),
+          replicationFocus: aiAppendReplicationFocus,
           deckTitle: deck.title,
           subject: deck.subject,
           deckType: deck.deckType,
@@ -853,10 +1116,11 @@ export default function SlideStudioView({
       if (!resp.ok) {
         throw new Error(data.error || 'Could not generate slides.');
       }
-      const generated: Slide[] = Array.isArray(data.slides) ? data.slides : [];
-      if (generated.length === 0) {
-        throw new Error('No slides returned. Try a clearer prompt.');
+      const rawGenerated: Slide[] = Array.isArray(data.slides) ? data.slides : [];
+      if (rawGenerated.length === 0) {
+        throw new Error('No slides returned. Try a clearer prompt or higher-resolution image.');
       }
+      const generated = paginateOverflowSlides(rawGenerated);
       const insertAt = safeIndex + 1;
       const nextSlides = [
         ...deck.slides.slice(0, insertAt),
@@ -870,6 +1134,9 @@ export default function SlideStudioView({
       });
       setSelectedIndex(insertAt);
       setAiAppendPrompt('');
+      setAiAppendImages([]);
+      setAiAppendReplicationFocus('auto');
+      setAiAppendCount(3);
       setShowAiAppendModal(false);
       setTranslateNotice({
         tone: 'ok',
@@ -1681,6 +1948,22 @@ export default function SlideStudioView({
                   className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF]"
                 />
               </div>
+
+              {slideHasOverflow(currentSlide) && (
+                <div className="p-2.5 rounded-lg border border-[#F59E0B]/40 bg-[#FFFBEB] flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#92400E] leading-snug">
+                    Points exceed 1 slide capacity.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSplitOverflowSlide(safeIndex)}
+                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#B45309] text-white text-[11px] font-semibold hover:bg-[#92400E]"
+                  >
+                    Split to next slide
+                    <ChevronRight className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
 
               {currentSlide.layout === 'mcq' ? (
                 <>
@@ -2673,6 +2956,175 @@ export default function SlideStudioView({
                     </div>
                   )}
 
+                  {currentSlide.layout === 'mindmap' && (() => {
+                    const mm = currentSlide.mindmapData || {
+                      center: currentSlide.title || 'Core Topic',
+                      subtitle: '',
+                      style: 'radial' as const,
+                      branches: [],
+                    };
+                    const setMm = (patch: Partial<typeof mm>) => {
+                      updateSlide(safeIndex, { mindmapData: { ...mm, ...patch } });
+                    };
+                    return (
+                      <div className="space-y-2.5">
+                        <div className="flex rounded-lg border border-[#CBD5E1] bg-[#F1F5F9] p-0.5 text-[11px] font-medium">
+                          <button
+                            type="button"
+                            onClick={() => setMm({ style: 'radial' })}
+                            className={`flex-1 py-1 rounded-md transition-colors ${
+                              (mm.style || 'radial') === 'radial'
+                                ? 'bg-white text-[#1E40AF] shadow-sm'
+                                : 'text-[#525B6C] hover:text-[#111827]'
+                            }`}
+                          >
+                            Radial Hub
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMm({ style: 'tree' })}
+                            className={`flex-1 py-1 rounded-md transition-colors ${
+                              mm.style === 'tree'
+                                ? 'bg-white text-[#1E40AF] shadow-sm'
+                                : 'text-[#525B6C] hover:text-[#111827]'
+                            }`}
+                          >
+                            Concept Tree
+                          </button>
+                        </div>
+
+                        <div className="p-2.5 rounded-lg border border-[#E2E5EB] bg-[#F8FAFC] space-y-1.5">
+                          <label className="block font-medium text-[#525B6C]">Central hub topic</label>
+                          <input
+                            type="text"
+                            value={mm.center}
+                            onChange={(e) => setMm({ center: e.target.value })}
+                            placeholder="Main concept / root node"
+                            className="w-full rounded border border-[#D4DAE3] bg-white px-2 py-1 text-xs font-medium"
+                          />
+                          <input
+                            type="text"
+                            value={mm.subtitle || ''}
+                            onChange={(e) => setMm({ subtitle: e.target.value })}
+                            placeholder="Optional root subtitle"
+                            className="w-full rounded border border-[#D4DAE3] bg-white px-2 py-1 text-xs"
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between">
+                            <label className="font-medium text-[#525B6C]">
+                              Branches ({mm.branches.length})
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMm({
+                                  branches: [
+                                    ...mm.branches,
+                                    {
+                                      title: `Branch ${mm.branches.length + 1}`,
+                                      detail: '',
+                                      children: ['Sub-point 1'],
+                                      accent: mm.branches.length % 2 === 0 ? 'primary' : 'secondary',
+                                    },
+                                  ],
+                                })
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1E40AF] hover:underline"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Add branch
+                            </button>
+                          </div>
+
+                          {mm.branches.map((br, bIdx) => (
+                            <div
+                              key={bIdx}
+                              className="p-2.5 rounded-lg border border-[#E2E5EB] bg-[#F8FAFC] space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="font-mono text-[10px] font-semibold text-[#64748B]">
+                                  Branch {bIdx + 1}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <select
+                                    value={br.accent || (bIdx % 2 === 0 ? 'primary' : 'secondary')}
+                                    onChange={(e) => {
+                                      const next = mm.branches.map((item, i) =>
+                                        i === bIdx
+                                          ? { ...item, accent: e.target.value as 'primary' | 'secondary' }
+                                          : item,
+                                      );
+                                      setMm({ branches: next });
+                                    }}
+                                    className="rounded border border-[#D4DAE3] bg-white px-1.5 py-0.5 text-[10px]"
+                                  >
+                                    <option value="primary">Primary</option>
+                                    <option value="secondary">Secondary</option>
+                                  </select>
+                                  {mm.branches.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setMm({
+                                          branches: mm.branches.filter((_, i) => i !== bIdx),
+                                        })
+                                      }
+                                      aria-label={`Remove branch ${bIdx + 1}`}
+                                      className="p-0.5 text-[#64748B] hover:text-[#DC2626]"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              <input
+                                type="text"
+                                value={br.title}
+                                onChange={(e) => {
+                                  const next = mm.branches.map((item, i) =>
+                                    i === bIdx ? { ...item, title: e.target.value } : item,
+                                  );
+                                  setMm({ branches: next });
+                                }}
+                                placeholder="Branch title"
+                                className="w-full rounded border border-[#D4DAE3] bg-white px-2 py-1 text-xs font-medium"
+                              />
+                              <input
+                                type="text"
+                                value={br.detail || ''}
+                                onChange={(e) => {
+                                  const next = mm.branches.map((item, i) =>
+                                    i === bIdx ? { ...item, detail: e.target.value } : item,
+                                  );
+                                  setMm({ branches: next });
+                                }}
+                                placeholder="Brief note (optional)"
+                                className="w-full rounded border border-[#D4DAE3] bg-white px-2 py-1 text-xs"
+                              />
+                              <textarea
+                                rows={2}
+                                value={(br.children || []).join('\n')}
+                                onChange={(e) => {
+                                  const parsed = e.target.value
+                                    .split('\n')
+                                    .filter((l) => l.length > 0);
+                                  const next = mm.branches.map((item, i) =>
+                                    i === bIdx ? { ...item, children: parsed } : item,
+                                  );
+                                  setMm({ branches: next });
+                                }}
+                                placeholder="Sub-points (one per line)"
+                                className="w-full rounded border border-[#D4DAE3] bg-white px-2 py-1 text-xs"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <label className="flex items-center gap-2 text-xs text-[#334155] cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -2720,6 +3172,7 @@ export default function SlideStudioView({
                   {(
                     [
                       { label: 'Table', cmd: 'Convert this slide into a structured comparison table layout.' },
+                      { label: 'Mind Map', cmd: 'Convert this slide into a structured mindmap diagram with central topic, main branches, and sub-points.' },
                       { label: 'Chart', cmd: 'Convert the key quantities or weightage on this slide into a chart visual.' },
                       { label: 'Compare', cmd: 'Restructure this slide into a crisp side-by-side comparison layout.' },
                       { label: 'Timeline', cmd: 'Turn this content into a chronological timeline layout.' },
@@ -2766,17 +3219,18 @@ export default function SlideStudioView({
         </div>
       </div>
 
-      {/* Contextual AI Slide Generator Modal */}
+      {/* Contextual AI Slide Generator & Image Structure Replicator Modal */}
       {showAiAppendModal && (
         <div
           className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => !isAiAppending && setShowAiAppendModal(false)}
+          onPaste={handleAiAppendPaste}
         >
           <div
-            className="w-full max-w-md bg-white border border-[#E2E5EB] rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden"
+            className="w-full max-w-lg max-h-[90vh] bg-white border border-[#E2E5EB] rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-[#ECEFF4] flex items-center justify-between">
+            <div className="shrink-0 px-5 py-4 border-b border-[#ECEFF4] flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-[#1E40AF]" />
                 <h3 className="font-display text-base font-semibold text-[#111827]">
@@ -2792,31 +3246,171 @@ export default function SlideStudioView({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="p-5 space-y-4">
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
               <p className="text-xs text-[#525B6C]">
-                New slides will be generated to match this deck ({deck.title}) and inserted right
-                after Slide #{safeIndex + 1}.
+                Upload a diagram, table, mind map, flowchart, or notes image (or describe a topic)
+                to insert editable slides right after Slide #{safeIndex + 1}.
               </p>
+
+              {/* Image / PDF Upload & Paste Zone */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-medium text-[#334155]">
+                    Reference image or PDF page (optional)
+                  </label>
+                  {aiAppendImages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAiAppendImages([]);
+                        setAiAppendReplicationFocus('auto');
+                      }}
+                      className="text-[11px] font-medium text-[#64748B] hover:text-[#DC2626]"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+                <input
+                  ref={aiAppendFileRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,application/pdf"
+                  multiple
+                  onChange={handleAiAppendFileInput}
+                  className="hidden"
+                />
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsAiAppendDragging(true);
+                  }}
+                  onDragLeave={() => setIsAiAppendDragging(false)}
+                  onDrop={handleAiAppendDrop}
+                  onClick={() => !isAiAppending && !isConvertingAiPdf && aiAppendFileRef.current?.click()}
+                  className={`rounded-xl border border-dashed px-3.5 py-3 text-center cursor-pointer transition-colors ${
+                    isAiAppendDragging
+                      ? 'border-[#1E40AF] bg-[#EEF2FF]'
+                      : 'border-[#CBD5E1] bg-[#F8FAFC] hover:border-[#1E40AF]/60 hover:bg-[#F1F5F9]/70'
+                  }`}
+                >
+                  {isConvertingAiPdf ? (
+                    <div className="inline-flex items-center gap-2 text-xs text-[#1E40AF] font-medium py-1">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Reading PDF pages…
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-center gap-2.5 text-xs text-[#334155]">
+                      <ImagePlus className="h-4 w-4 text-[#1E40AF] shrink-0" />
+                      <span>
+                        <span className="font-semibold text-[#1E40AF]">Click to upload</span>, drop
+                        PNG/JPG/PDF, or press{' '}
+                        <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-white border border-[#D4DAE3] rounded">
+                          Ctrl+V
+                        </kbd>{' '}
+                        to paste
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {aiAppendImages.length > 0 && (
+                  <div className="mt-2.5 grid grid-cols-3 gap-2">
+                    {aiAppendImages.map((img) => (
+                      <div
+                        key={img.id}
+                        className="relative group rounded-lg border border-[#E2E5EB] bg-[#F8FAFC] overflow-hidden"
+                      >
+                        {img.kind === 'image' ? (
+                          <img
+                            src={img.dataUrl}
+                            alt={img.name}
+                            className="w-full h-16 object-cover bg-white"
+                          />
+                        ) : (
+                          <div className="w-full h-16 flex items-center justify-center text-[#64748B]">
+                            <FileText className="h-5 w-5" />
+                          </div>
+                        )}
+                        <div className="px-1.5 py-1 text-[10px] text-[#334155] truncate border-t border-[#ECEFF4]">
+                          {img.name}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setAiAppendImages((prev) => prev.filter((item) => item.id !== img.id));
+                          }}
+                          aria-label={`Remove ${img.name}`}
+                          className="absolute top-1 right-1 h-5 w-5 rounded-full bg-black/65 text-white flex items-center justify-center hover:bg-[#DC2626]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Structure Replication Selector (active whenever images are uploaded) */}
+              {aiAppendImages.length > 0 && (
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Image structure replication
+                  </label>
+                  <select
+                    value={aiAppendReplicationFocus}
+                    onChange={(e) =>
+                      setAiAppendReplicationFocus(
+                        e.target.value as typeof aiAppendReplicationFocus,
+                      )
+                    }
+                    className="w-full rounded-lg border border-[#D4DAE3] bg-white px-3 py-2 text-xs font-medium text-[#111827] focus:outline-none focus:border-[#1E40AF]"
+                  >
+                    <option value="auto">
+                      Auto-detect layout (Tables, Mind Maps, Diagrams, Charts, Notes)
+                    </option>
+                    <option value="table">Replicate as Table (exact rows &amp; columns)</option>
+                    <option value="mindmap">Replicate as Mind Map / Concept Tree</option>
+                    <option value="process-flow">Replicate as Process Flow / Cycle Diagram</option>
+                    <option value="chart">Replicate as Chart / Quantitative Graph</option>
+                    <option value="comparison">Replicate as Side-by-Side Comparison</option>
+                    <option value="mcq">Extract as Practice MCQs</option>
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-[#334155] mb-1">
-                  What slides should be added?
+                  {aiAppendImages.length > 0
+                    ? 'Instructions (optional — leave blank to auto-replicate image structure)'
+                    : 'What slides should be added?'}
                 </label>
                 <textarea
-                  rows={3}
+                  rows={aiAppendImages.length > 0 ? 2 : 3}
                   value={aiAppendPrompt}
                   onChange={(e) => setAiAppendPrompt(e.target.value)}
-                  placeholder="e.g. Add 3 PYQ MCQs on Gauss's Law with solutions, or create a formula table and solved numerical."
+                  placeholder={
+                    aiAppendImages.length > 0
+                      ? 'e.g. Replicate this exact table & mind map cleanly, or extract Hindi + English.'
+                      : "e.g. Add 3 PYQ MCQs on Gauss's Law with solutions, or create a formula table and solved numerical."
+                  }
                   className="w-full rounded-lg border border-[#D4DAE3] px-3 py-2 text-xs text-[#111827] focus:outline-none focus:border-[#1E40AF]"
                 />
               </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <label className="flex items-center gap-2 text-xs text-[#334155]">
                   <span>Slides to add:</span>
                   <select
                     value={aiAppendCount}
-                    onChange={(e) => setAiAppendCount(Number(e.target.value))}
+                    onChange={(e) =>
+                      setAiAppendCount(
+                        e.target.value === 'auto' ? 'auto' : Number(e.target.value),
+                      )
+                    }
                     className="rounded-md border border-[#D4DAE3] bg-white px-2 py-1 text-xs font-medium tabular-nums"
                   >
+                    <option value="auto">Auto (match input)</option>
                     {[1, 2, 3, 5, 8, 10].map((n) => (
                       <option key={n} value={n}>
                         {n}
@@ -2848,7 +3442,11 @@ export default function SlideStudioView({
                 </button>
                 <button
                   type="button"
-                  disabled={isAiAppending || !aiAppendPrompt.trim()}
+                  disabled={
+                    isAiAppending ||
+                    isConvertingAiPdf ||
+                    (!aiAppendPrompt.trim() && aiAppendImages.length === 0)
+                  }
                   onClick={handleGenerateAppendSlides}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1E40AF] text-white text-xs font-semibold hover:bg-[#1E3A8A] disabled:opacity-50"
                 >
@@ -2859,8 +3457,14 @@ export default function SlideStudioView({
                     </>
                   ) : (
                     <>
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Generate &amp; Insert
+                      {aiAppendImages.length > 0 ? (
+                        <Upload className="h-3.5 w-3.5" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      {aiAppendImages.length > 0
+                        ? 'Replicate & Insert'
+                        : 'Generate & Insert'}
                     </>
                   )}
                 </button>

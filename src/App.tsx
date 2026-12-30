@@ -16,6 +16,7 @@ import {
   SITE_BRAND,
   WORKSPACE_NAV_VIEWS,
 } from './utils/seo';
+import { paginateOverflowSlides } from './utils/slidePagination';
 import {
   AppView,
   BrandKit,
@@ -324,7 +325,7 @@ export default function App() {
       ...imported,
       id: `deck-${Date.now()}-imp`,
       title: imported.title || 'Imported Deck',
-      slides: Array.isArray(imported.slides) ? imported.slides : [],
+      slides: Array.isArray(imported.slides) ? paginateOverflowSlides(imported.slides) : [],
       brandKit: imported.brandKit
         ? upgradeLegacyDefaultBrandKit(imported.brandKit)
         : brandKit,
@@ -697,10 +698,11 @@ export default function App() {
           };
         });
 
-        const { slides: dedupedSlides, removed } = dedupeAndSortClientSlides(
+        const { slides: dedupedRaw, removed } = dedupeAndSortClientSlides(
           allSlides,
           payload.deckType,
         );
+        const dedupedSlides = paginateOverflowSlides(dedupedRaw);
         if (dedupedSlides.length === 0) {
           throw new Error(
             'No readable questions or notes could be extracted. Please try clearer files.',
@@ -1009,7 +1011,7 @@ export default function App() {
         classLabel: brandKit.classLabel,
         deckType: payload.deckType,
         compilerTarget: payload.compilerTarget,
-        slides: data.slides,
+        slides: paginateOverflowSlides(data.slides),
         brandKit: {
           ...brandKit,
           subject: data.subject || brandKit.subject,

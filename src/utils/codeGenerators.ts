@@ -326,6 +326,29 @@ ${steps}
 \\end{frame}`;
       }
 
+      if (slide.layout === 'mindmap' && slide.mindmapData) {
+        const mm = slide.mindmapData;
+        const branchesTex = (mm.branches || [])
+          .slice(0, 6)
+          .map((br) => {
+            const subs = (br.children || [])
+              .map((c) => `      \\item ${escapeLatex(c)}`)
+              .join('\n');
+            const detailLine = br.detail ? ` --- ${escapeLatex(br.detail)}` : '';
+            return `  \\item \\textbf{\\color{BrandPrimary}${escapeLatex(br.title)}}${detailLine}${subs ? `\n    \\begin{itemize}\n${subs}\n    \\end{itemize}` : ''}`;
+          })
+          .join('\n');
+        return `% --- Slide ${idx + 1}: Mind Map ---${notesComment}
+\\begin{frame}{${escapeLatex(slide.title)}}
+  \\begin{block}{${escapeLatex(mm.center || slide.title)}}
+    ${mm.subtitle ? escapeLatex(mm.subtitle) : ''}
+  \\end{block}
+  \\begin{itemize}
+${branchesTex}
+  \\end{itemize}
+\\end{frame}`;
+      }
+
       if (slide.layout === 'image-text' || slide.layout === 'visual') {
         const bullets = (slide.bullets || []).map((b) => `    \\item ${escapeLatex(b)}`).join('\n');
         return `% --- Slide ${idx + 1}: Visual / Image Slide ---${notesComment}
@@ -467,6 +490,7 @@ export function generatePythonPptx(deck: GeneratedDeck): string {
       timelineItems: s.timelineItems || [],
       stats: s.stats || [],
       flowSteps: s.flowSteps || [],
+      mindmapData: s.mindmapData || null,
       quoteText: s.quoteText || '',
       quoteAttribution: s.quoteAttribution || '',
       imageLabel: s.imageLabel || '',
@@ -741,6 +765,42 @@ for idx, s in enumerate(DECK["slides"], start=1):
             add_text(slide, x + 0.18, 2.8, card_w - 0.36, 0.75, st["title"], size=15, bold=True, color=text_color)
             if st.get("detail"):
                 add_text(slide, x + 0.18, 3.65, card_w - 0.36, 2.4, st["detail"], size=12, color=muted_color)
+
+    elif layout == "mindmap" and s.get("mindmapData"):
+        mm = s["mindmapData"]
+        add_header(slide, s["kicker"] or "Mind Map", s["title"], accent_primary, text_color)
+        branches = (mm.get("branches") or [])[:6]
+        is_tree = mm.get("style") == "tree"
+        if is_tree and branches:
+            add_card(slide, 4.4, 1.72, 4.5, 0.85, accent_primary, None)
+            add_text(slide, 4.55, 1.82, 4.2, 0.65, mm.get("center") or s["title"], size=15, bold=True, color=P["onPrimary"], align=PP_ALIGN.CENTER)
+            cw = (11.9 - 0.2 * (len(branches) - 1)) / len(branches)
+            for bi, br in enumerate(branches):
+                bx = 0.7 + bi * (cw + 0.2)
+                b_col = accent_primary if bi % 2 == 0 else P["accent"]
+                add_card(slide, bx, 2.95, cw, 3.55, card_color, b_col)
+                add_text(slide, bx + 0.14, 3.1, cw - 0.28, 0.5, br["title"], size=13, bold=True, color=b_col)
+                lines = ([br["detail"]] if br.get("detail") else []) + ["• " + ch for ch in (br.get("children") or [])[:4]]
+                if lines:
+                    add_text(slide, bx + 0.14, 3.65, cw - 0.28, 2.7, "\\n".join(lines), size=11, color=text_color)
+        elif branches:
+            half = (len(branches) + 1) // 2
+            left_b = branches[:half]
+            right_b = branches[half:]
+            add_card(slide, 5.15, 3.35, 3.0, 1.55, accent_primary, None)
+            add_text(slide, 5.3, 3.55, 2.7, 1.15, mm.get("center") or s["title"], size=16, bold=True, color=P["onPrimary"], align=PP_ALIGN.CENTER)
+            for side_list, x in [(left_b, 0.7), (right_b, 8.6)]:
+                if not side_list:
+                    continue
+                ch_h = (4.8 - 0.2 * (len(side_list) - 1)) / len(side_list)
+                for si, br in enumerate(side_list):
+                    by = 1.78 + si * (ch_h + 0.2)
+                    b_col = accent_primary if si % 2 == 0 else P["accent"]
+                    add_card(slide, x, by, 4.0, ch_h, card_color, b_col)
+                    add_text(slide, x + 0.16, by + 0.12, 3.68, 0.4, br["title"], size=13, bold=True, color=b_col)
+                    lines = ([br["detail"]] if br.get("detail") else []) + ["• " + ch for ch in (br.get("children") or [])[:3]]
+                    if lines:
+                        add_text(slide, x + 0.16, by + 0.54, 3.68, max(0.4, ch_h - 0.65), "\\n".join(lines), size=10.5, color=text_color)
 
     elif layout in ("card-grid-3", "card-grid-4") and s["cards"]:
         add_header(slide, s["kicker"], s["title"], accent_primary, text_color)

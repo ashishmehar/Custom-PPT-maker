@@ -1583,6 +1583,435 @@ export default function SlideCanvas({
           );
         })()}
 
+        {/* Mind Map / Concept Tree Diagram Layout */}
+        {slide.layout === 'mindmap' && (() => {
+          const fallbackMm = {
+            center: slide.title || 'Core Topic',
+            subtitle: slide.subtitle || '',
+            style: 'radial' as const,
+            branches: [
+              {
+                title: 'Branch 1',
+                detail: 'Core concept',
+                children: ['Point A', 'Point B'],
+                accent: 'primary' as const,
+              },
+              {
+                title: 'Branch 2',
+                detail: 'Mechanism',
+                children: ['Point C', 'Point D'],
+                accent: 'secondary' as const,
+              },
+              {
+                title: 'Branch 3',
+                detail: 'Examples',
+                children: ['Example 1', 'Example 2'],
+                accent: 'primary' as const,
+              },
+              {
+                title: 'Branch 4',
+                detail: 'Key Exception',
+                children: ['Exam tip'],
+                accent: 'secondary' as const,
+              },
+            ],
+          };
+          const mm =
+            slide.mindmapData && slide.mindmapData.branches && slide.mindmapData.branches.length > 0
+              ? slide.mindmapData
+              : fallbackMm;
+          const branches = mm.branches.slice(0, compact ? 4 : 6);
+          const isTree = mm.style === 'tree';
+          const updateMindmap = (patch: Partial<typeof mm>) => {
+            onUpdateSlide?.({ mindmapData: { ...mm, ...patch } });
+          };
+          const updateBranch = (bIdx: number, bPatch: Partial<(typeof branches)[number]>) => {
+            const base = mm.branches.length > 0 ? mm.branches : branches;
+            const nextBranches = base.map((b, i) => (i === bIdx ? { ...b, ...bPatch } : b));
+            updateMindmap({ branches: nextBranches });
+          };
+
+          if (isTree) {
+            const count = Math.max(1, branches.length);
+            const xCenters = branches.map((_, i) => ((i + 0.5) / count) * 1000);
+            return (
+              <div className="flex flex-col h-full justify-between">
+                <SlideHeader
+                  kicker={slide.kicker || 'Concept Tree'}
+                  title={slide.title}
+                  subtitle={slide.subtitle}
+                  accentColor={theme.slideAccent}
+                  textColor={theme.text}
+                  mutedColor={theme.textMuted}
+                  displayFont={theme.displayFont}
+                  logoDataUrl={logoDataUrl}
+                  instituteName={instituteName}
+                  showAccentRule={slide.showAccentRule}
+                  compact={compact}
+                  fontScale={fontScale}
+                  editable={canEdit}
+                  onUpdateSlide={onUpdateSlide}
+                />
+
+                <div className={`flex-1 min-h-0 flex flex-col justify-center ${compact ? 'my-0.5' : 'my-2'}`}>
+                  {/* Top Root Node */}
+                  <div className="flex justify-center shrink-0">
+                    <div
+                      className={`text-center shadow-xs ${
+                        compact ? 'rounded px-2 py-0.5 max-w-[65%]' : 'rounded-xl px-5 py-2.5 min-w-[210px] max-w-[440px]'
+                      }`}
+                      style={{
+                        backgroundColor: theme.slideAccent,
+                        color: '#FFFFFF',
+                      }}
+                    >
+                      <InlineEditText
+                        as="div"
+                        value={mm.center}
+                        editable={canEdit}
+                        ariaLabel="Mind map center"
+                        onChange={(next) => updateMindmap({ center: next })}
+                        className={compact ? 'text-[5.5px] font-bold truncate' : 'font-bold leading-snug'}
+                        style={{ fontFamily: theme.displayFont, fontSize: fs(15.5) }}
+                      />
+                      {mm.subtitle && !compact && (
+                        <InlineEditText
+                          as="div"
+                          value={mm.subtitle}
+                          editable={canEdit}
+                          ariaLabel="Mind map subtitle"
+                          onChange={(next) => updateMindmap({ subtitle: next })}
+                          className="opacity-90 mt-0.5 leading-tight"
+                          style={{ fontSize: fs(11) }}
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Connector Trunk & Bus */}
+                  <svg
+                    viewBox="0 0 1000 90"
+                    preserveAspectRatio="none"
+                    className={`w-full shrink-0 ${compact ? 'h-2' : 'h-7'}`}
+                    aria-hidden="true"
+                  >
+                    <line
+                      x1="500"
+                      y1="0"
+                      x2="500"
+                      y2="45"
+                      stroke={theme.slideAccent}
+                      strokeWidth={compact ? 10 : 4}
+                    />
+                    {count > 1 && (
+                      <line
+                        x1={xCenters[0]}
+                        y1="45"
+                        x2={xCenters[count - 1]}
+                        y2="45"
+                        stroke={theme.surfaceBorder}
+                        strokeWidth={compact ? 8 : 3.5}
+                      />
+                    )}
+                    {xCenters.map((cx, i) => (
+                      <line
+                        key={i}
+                        x1={cx}
+                        y1="45"
+                        x2={cx}
+                        y2="90"
+                        stroke={i % 2 === 0 ? theme.slideAccent : theme.secondaryAccent}
+                        strokeWidth={compact ? 8 : 3.5}
+                      />
+                    ))}
+                  </svg>
+
+                  {/* Branch Columns */}
+                  <div
+                    className={`grid flex-1 min-h-0 ${compact ? 'gap-1' : 'gap-2.5'}`}
+                    style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
+                  >
+                    {branches.map((br, bIdx) => {
+                      const colAccent =
+                        br.accent === 'secondary' || (br.accent !== 'primary' && bIdx % 2 === 1)
+                          ? theme.secondaryAccent
+                          : theme.slideAccent;
+                      return (
+                        <div
+                          key={bIdx}
+                          className={`border flex flex-col justify-start min-w-0 overflow-hidden ${
+                            compact ? 'rounded p-1' : 'rounded-xl p-2.5'
+                          }`}
+                          style={{
+                            backgroundColor: theme.surface,
+                            borderColor: theme.surfaceBorder,
+                          }}
+                        >
+                          <div
+                            className={compact ? 'h-0.5 w-full mb-0.5 rounded' : 'h-1 w-full mb-2 rounded-full'}
+                            style={{ backgroundColor: colAccent }}
+                          />
+                          <InlineEditText
+                            as="div"
+                            value={br.title}
+                            editable={canEdit}
+                            multiline
+                            ariaLabel={`Branch ${bIdx + 1} title`}
+                            onChange={(next) => updateBranch(bIdx, { title: next })}
+                            className={`font-bold leading-snug ${compact ? 'text-[5px] truncate' : 'mb-1'}`}
+                            style={{
+                              color: colAccent,
+                              fontFamily: theme.displayFont,
+                              fontSize: fs(count >= 5 ? 12 : 13.5),
+                            }}
+                          />
+                          {!compact && br.detail && (
+                            <InlineEditText
+                              as="p"
+                              value={br.detail}
+                              editable={canEdit}
+                              multiline
+                              ariaLabel={`Branch ${bIdx + 1} detail`}
+                              onChange={(next) => updateBranch(bIdx, { detail: next })}
+                              className="leading-snug mb-1.5"
+                              style={{ color: theme.textMuted, fontSize: fs(11) }}
+                            />
+                          )}
+                          {!compact && br.children && br.children.length > 0 && (
+                            <ul className="space-y-1 mt-0.5 border-t pt-1.5" style={{ borderColor: theme.surfaceBorder }}>
+                              {br.children.slice(0, 5).map((child, cIdx) => (
+                                <li
+                                  key={cIdx}
+                                  className="flex items-start gap-1.5 leading-snug"
+                                  style={{ color: theme.text, fontSize: fs(count >= 5 ? 10.5 : 11.5) }}
+                                >
+                                  <span
+                                    className="rounded-full shrink-0 h-1 w-1 mt-1.5"
+                                    style={{ backgroundColor: colAccent }}
+                                  />
+                                  <InlineEditText
+                                    as="span"
+                                    value={child}
+                                    editable={canEdit}
+                                    ariaLabel={`Branch ${bIdx + 1} child ${cIdx + 1}`}
+                                    onChange={(next) => {
+                                      const nextChildren = (br.children || []).map((c, j) =>
+                                        j === cIdx ? next : c,
+                                      );
+                                      updateBranch(bIdx, { children: nextChildren });
+                                    }}
+                                    className="flex-1 min-w-0"
+                                  />
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
+          // Radial Hub & Spokes Mind Map
+          const leftCount = Math.ceil(branches.length / 2);
+          const leftBranches = branches.slice(0, leftCount).map((b, i) => ({ b, idx: i }));
+          const rightBranches = branches.slice(leftCount).map((b, i) => ({ b, idx: leftCount + i }));
+
+          const renderBranchCard = (br: (typeof branches)[number], realIdx: number) => {
+            const colAccent =
+              br.accent === 'secondary' || (br.accent !== 'primary' && realIdx % 2 === 1)
+                ? theme.secondaryAccent
+                : theme.slideAccent;
+            return (
+              <div
+                key={realIdx}
+                className={`border min-w-0 ${
+                  compact ? 'rounded p-1' : 'rounded-xl px-3.5 py-2.5 shadow-xs'
+                }`}
+                style={{
+                  backgroundColor: theme.surface,
+                  borderColor: theme.surfaceBorder,
+                }}
+              >
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`rounded-full shrink-0 ${compact ? 'h-1 w-1' : 'h-2 w-2'}`}
+                    style={{ backgroundColor: colAccent }}
+                  />
+                  <InlineEditText
+                    as="div"
+                    value={br.title}
+                    editable={canEdit}
+                    ariaLabel={`Branch ${realIdx + 1} title`}
+                    onChange={(next) => updateBranch(realIdx, { title: next })}
+                    className={`font-bold leading-snug flex-1 min-w-0 ${compact ? 'text-[5px] truncate' : ''}`}
+                    style={{
+                      color: colAccent,
+                      fontFamily: theme.displayFont,
+                      fontSize: fs(branches.length > 4 ? 12.5 : 13.5),
+                    }}
+                  />
+                </div>
+                {!compact && br.detail && (
+                  <InlineEditText
+                    as="p"
+                    value={br.detail}
+                    editable={canEdit}
+                    ariaLabel={`Branch ${realIdx + 1} detail`}
+                    onChange={(next) => updateBranch(realIdx, { detail: next })}
+                    className="leading-snug mt-0.5 pl-3.5"
+                    style={{ color: theme.textMuted, fontSize: fs(11) }}
+                  />
+                )}
+                {!compact && br.children && br.children.length > 0 && (
+                  <ul className="space-y-0.5 mt-1 pl-3.5">
+                    {br.children.slice(0, 4).map((child, cIdx) => (
+                      <li
+                        key={cIdx}
+                        className="flex items-start gap-1.5 leading-snug"
+                        style={{ color: theme.text, fontSize: fs(branches.length > 4 ? 10.8 : 11.8) }}
+                      >
+                        <span className="opacity-60 shrink-0">•</span>
+                        <InlineEditText
+                          as="span"
+                          value={child}
+                          editable={canEdit}
+                          ariaLabel={`Branch ${realIdx + 1} subpoint ${cIdx + 1}`}
+                          onChange={(next) => {
+                            const nextChildren = (br.children || []).map((c, j) =>
+                              j === cIdx ? next : c,
+                            );
+                            updateBranch(realIdx, { children: nextChildren });
+                          }}
+                          className="flex-1 min-w-0"
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            );
+          };
+
+          return (
+            <div className="flex flex-col h-full justify-between">
+              <SlideHeader
+                kicker={slide.kicker || 'Mind Map'}
+                title={slide.title}
+                subtitle={slide.subtitle}
+                accentColor={theme.slideAccent}
+                textColor={theme.text}
+                mutedColor={theme.textMuted}
+                displayFont={theme.displayFont}
+                logoDataUrl={logoDataUrl}
+                instituteName={instituteName}
+                showAccentRule={slide.showAccentRule}
+                compact={compact}
+                fontScale={fontScale}
+                editable={canEdit}
+                onUpdateSlide={onUpdateSlide}
+              />
+
+              <div className={`relative flex-1 min-h-0 flex items-stretch justify-between ${compact ? 'gap-1 my-0.5' : 'gap-4 my-2'}`}>
+                {/* Curved Bézier Spokes */}
+                <svg
+                  viewBox="0 0 1000 500"
+                  preserveAspectRatio="none"
+                  className="absolute inset-0 w-full h-full pointer-events-none"
+                  aria-hidden="true"
+                >
+                  {leftBranches.map((item, i) => {
+                    const y = ((i + 0.5) / Math.max(1, leftBranches.length)) * 500;
+                    const strokeCol =
+                      item.b.accent === 'secondary' || (item.b.accent !== 'primary' && item.idx % 2 === 1)
+                        ? theme.secondaryAccent
+                        : theme.slideAccent;
+                    return (
+                      <path
+                        key={`l-${i}`}
+                        d={`M 500 250 C 415 250, 390 ${y}, 325 ${y}`}
+                        fill="none"
+                        stroke={strokeCol}
+                        strokeWidth={compact ? 5 : 2.6}
+                        strokeOpacity={0.68}
+                        strokeLinecap="round"
+                      />
+                    );
+                  })}
+                  {rightBranches.map((item, i) => {
+                    const y = ((i + 0.5) / Math.max(1, rightBranches.length)) * 500;
+                    const strokeCol =
+                      item.b.accent === 'secondary' || (item.b.accent !== 'primary' && item.idx % 2 === 1)
+                        ? theme.secondaryAccent
+                        : theme.slideAccent;
+                    return (
+                      <path
+                        key={`r-${i}`}
+                        d={`M 500 250 C 585 250, 610 ${y}, 675 ${y}`}
+                        fill="none"
+                        stroke={strokeCol}
+                        strokeWidth={compact ? 5 : 2.6}
+                        strokeOpacity={0.68}
+                        strokeLinecap="round"
+                      />
+                    );
+                  })}
+                </svg>
+
+                {/* Left Branches */}
+                <div className={`relative z-10 w-[33%] flex flex-col justify-around ${compact ? 'gap-0.5' : 'gap-2'}`}>
+                  {leftBranches.map(({ b, idx }) => renderBranchCard(b, idx))}
+                </div>
+
+                {/* Central Hub */}
+                <div className="relative z-10 w-[28%] flex items-center justify-center">
+                  <div
+                    className={`w-full text-center shadow-sm border-2 ${
+                      compact ? 'rounded-md px-1.5 py-1' : 'rounded-2xl px-4 py-4'
+                    }`}
+                    style={{
+                      backgroundColor: theme.slideAccent,
+                      borderColor: theme.slideAccent,
+                      color: '#FFFFFF',
+                    }}
+                  >
+                    <InlineEditText
+                      as="div"
+                      value={mm.center}
+                      editable={canEdit}
+                      multiline
+                      ariaLabel="Central hub title"
+                      onChange={(next) => updateMindmap({ center: next })}
+                      className={compact ? 'text-[5.5px] font-bold leading-tight' : 'font-bold leading-snug'}
+                      style={{ fontFamily: theme.displayFont, fontSize: fs(16) }}
+                    />
+                    {mm.subtitle && !compact && (
+                      <InlineEditText
+                        as="div"
+                        value={mm.subtitle}
+                        editable={canEdit}
+                        multiline
+                        ariaLabel="Central hub subtitle"
+                        onChange={(next) => updateMindmap({ subtitle: next })}
+                        className="opacity-90 mt-1 leading-snug"
+                        style={{ fontSize: fs(11.5) }}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Right Branches */}
+                <div className={`relative z-10 w-[33%] flex flex-col justify-around ${compact ? 'gap-0.5' : 'gap-2'}`}>
+                  {rightBranches.map(({ b, idx }) => renderBranchCard(b, idx))}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Layout H: Image + Text */}
         {slide.layout === 'image-text' && (
           <div className="flex flex-col h-full justify-between">
@@ -2886,7 +3315,7 @@ export default function SlideCanvas({
                   : 'space-y-3.5 my-5 flex-1 flex flex-col justify-center'
               }
             >
-              {(slide.bullets || []).slice(0, compact ? 4 : 6).map((b, i) => (
+              {(slide.bullets || []).slice(0, compact ? 4 : 7).map((b, i) => (
                 <li
                   key={i}
                   className={`flex items-start ${compact ? 'gap-1 text-[5.8px]' : 'gap-3.5'}`}
