@@ -159,6 +159,7 @@ const ALL_SLIDE_LAYOUTS = [
   'kpi-grid',
   'process-flow',
   'mindmap',
+  'labeled-diagram',
   'quote',
   'comparison',
   'formula',
@@ -348,6 +349,72 @@ const SLIDE_PROPERTIES = {
     },
     required: ['center', 'branches'],
   },
+  diagramData: {
+    type: 'object',
+    properties: {
+      diagramTitle: { type: 'string' },
+      diagramType: {
+        type: 'string',
+        enum: ['map', 'anatomy', 'physics', 'chemistry', 'flowchart', 'custom'],
+      },
+      backgroundMode: { type: 'string', enum: ['image', 'vector', 'hybrid'] },
+      showLabels: { type: 'boolean' },
+      showPinNumbers: { type: 'boolean' },
+      showLeaderLines: { type: 'boolean' },
+      showLegend: { type: 'boolean' },
+      imageFilter: { type: 'string', enum: ['original', 'clean', 'bw', 'high-contrast'] },
+      pins: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            number: { type: 'number' },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            labelX: { type: 'number' },
+            labelY: { type: 'number' },
+            label: { type: 'string' },
+            detail: { type: 'string' },
+            color: { type: 'string' },
+            showLeader: { type: 'boolean' },
+            region: { type: 'string' },
+          },
+          required: ['x', 'y', 'label'],
+        },
+      },
+      arrows: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            fromX: { type: 'number' },
+            fromY: { type: 'number' },
+            toX: { type: 'number' },
+            toY: { type: 'number' },
+            label: { type: 'string' },
+            color: { type: 'string' },
+            dashed: { type: 'boolean' },
+          },
+          required: ['fromX', 'fromY', 'toX', 'toY'],
+        },
+      },
+      legend: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            label: { type: 'string' },
+            color: { type: 'string' },
+          },
+          required: ['label', 'color'],
+        },
+      },
+    },
+    required: ['pins'],
+  },
+  sourceImageIndex: { type: 'number' },
   callout: { type: 'string' },
   speakerNotes: { type: 'string' },
 };
@@ -384,7 +451,18 @@ const EXTRACTION_INVENTORY_SCHEMA = {
     detectedLanguage: { type: 'string' },
     structureType: {
       type: 'string',
-      enum: ['mindmap', 'table', 'flowchart', 'comparison', 'timeline', 'chart', 'formula', 'mcq', 'notes'],
+      enum: [
+        'labeled-diagram',
+        'mindmap',
+        'table',
+        'flowchart',
+        'comparison',
+        'timeline',
+        'chart',
+        'formula',
+        'mcq',
+        'notes',
+      ],
     },
     summary: { type: 'string' },
     rawSections: {
@@ -419,6 +497,65 @@ const EXTRACTION_INVENTORY_SCHEMA = {
     },
   },
   required: ['detectedTitle', 'structureType', 'rawSections'],
+};
+
+const MAP_LABEL_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' },
+    subtitle: { type: 'string' },
+    diagramType: {
+      type: 'string',
+      enum: ['map', 'anatomy', 'physics', 'chemistry', 'flowchart', 'custom'],
+    },
+    pins: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          number: { type: 'number' },
+          x: { type: 'number' },
+          y: { type: 'number' },
+          labelX: { type: 'number' },
+          labelY: { type: 'number' },
+          label: { type: 'string' },
+          detail: { type: 'string' },
+          region: { type: 'string' },
+          color: { type: 'string' },
+        },
+        required: ['x', 'y', 'label'],
+      },
+    },
+    arrows: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          fromX: { type: 'number' },
+          fromY: { type: 'number' },
+          toX: { type: 'number' },
+          toY: { type: 'number' },
+          label: { type: 'string' },
+          color: { type: 'string' },
+          dashed: { type: 'boolean' },
+        },
+        required: ['fromX', 'fromY', 'toX', 'toY'],
+      },
+    },
+    legend: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          label: { type: 'string' },
+          color: { type: 'string' },
+        },
+        required: ['label', 'color'],
+      },
+    },
+    notes: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['title', 'diagramType', 'pins'],
 };
 
 const TRANSLATE_BATCH_SCHEMA = {
@@ -542,6 +679,7 @@ function normalizeSlide(
     'kpi-grid',
     'process-flow',
     'mindmap',
+    'labeled-diagram',
     'image-text',
     'quote',
     'comparison',
@@ -883,6 +1021,8 @@ function normalizeSlide(
         }
       : undefined;
 
+  const diagramData = normalizeDiagramDataServer(raw.diagramData);
+
   return {
     id: `slide-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
     layout,
@@ -932,11 +1072,157 @@ function normalizeSlide(
     stats: stats && stats.length > 0 ? stats : undefined,
     flowSteps: flowSteps && flowSteps.length > 0 ? flowSteps : undefined,
     mindmapData,
+    diagramData,
+    sourceImageIndex:
+      typeof raw.sourceImageIndex === 'number' && Number.isFinite(raw.sourceImageIndex)
+        ? Math.max(0, Math.round(raw.sourceImageIndex))
+        : undefined,
     fitToSlide: typeof raw.fitToSlide === 'boolean' ? raw.fitToSlide : undefined,
     slideFontScale:
       typeof raw.slideFontScale === 'number' && Number.isFinite(raw.slideFontScale)
         ? Math.max(0.68, Math.min(1.3, raw.slideFontScale))
         : undefined,
+  };
+}
+
+const DIAGRAM_PIN_PALETTE = [
+  '#1D4ED8',
+  '#DC2626',
+  '#059669',
+  '#D97706',
+  '#7C3AED',
+  '#0E7490',
+  '#BE123C',
+  '#4338CA',
+];
+
+function clampPct100(val: unknown, fallback = 50): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  // Support 0-1 normalized models just in case
+  const scaled = n > 0 && n <= 1 ? n * 100 : n;
+  return Math.round(Math.max(2, Math.min(98, scaled)) * 10) / 10;
+}
+
+function normalizeDiagramDataServer(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rawPins = Array.isArray(obj.pins) ? obj.pins : [];
+  const pins = rawPins
+    .slice(0, 32)
+    .map((pRaw, idx) => {
+      const p = (pRaw ?? {}) as Record<string, unknown>;
+      const label = sanitizeString(p.label, 120);
+      if (!label) return null;
+      const x = clampPct100(p.x, 50);
+      const y = clampPct100(p.y, 50);
+      const rawColor = sanitizeString(p.color, 20);
+      const color = /^#[0-9A-Fa-f]{6}$/.test(rawColor)
+        ? rawColor
+        : DIAGRAM_PIN_PALETTE[idx % DIAGRAM_PIN_PALETTE.length];
+      const hasLabelPos =
+        typeof p.labelX === 'number' &&
+        Number.isFinite(p.labelX) &&
+        typeof p.labelY === 'number' &&
+        Number.isFinite(p.labelY);
+      return {
+        id: sanitizeString(p.id, 40) || `pin-${idx + 1}`,
+        number:
+          typeof p.number === 'number' && Number.isFinite(p.number)
+            ? Math.max(1, Math.round(p.number))
+            : idx + 1,
+        x,
+        y,
+        labelX: hasLabelPos ? clampPct100(p.labelX, x) : undefined,
+        labelY: hasLabelPos ? clampPct100(p.labelY, y) : undefined,
+        label,
+        detail: sanitizeString(p.detail, 200) || undefined,
+        region: sanitizeString(p.region, 80) || undefined,
+        color,
+        showLeader: typeof p.showLeader === 'boolean' ? p.showLeader : true,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  if (pins.length === 0) return undefined;
+
+  // Auto-spread callout label positions cleanly onto left/right margins when missing or colliding
+  const leftPins = pins.filter((p) => p.x < 50).sort((a, b) => a.y - b.y);
+  const rightPins = pins.filter((p) => p.x >= 50).sort((a, b) => a.y - b.y);
+
+  const assignSide = (group: typeof pins, side: 'left' | 'right') => {
+    const n = group.length;
+    if (n === 0) return;
+    const minY = 9;
+    const maxY = 91;
+    const step = n === 1 ? 0 : (maxY - minY) / (n - 1);
+    group.forEach((p, idx) => {
+      if (p.labelX == null || p.labelY == null || Math.hypot(p.labelX - p.x, p.labelY - p.y) < 3) {
+        p.labelX = side === 'left' ? 14 : 86;
+        p.labelY = Math.round((n === 1 ? p.y : minY + idx * step) * 10) / 10;
+      }
+    });
+  };
+  assignSide(leftPins, 'left');
+  assignSide(rightPins, 'right');
+
+  const rawArrows = Array.isArray(obj.arrows) ? obj.arrows : [];
+  const arrows = rawArrows
+    .slice(0, 20)
+    .map((aRaw, idx) => {
+      const a = (aRaw ?? {}) as Record<string, unknown>;
+      const rawColor = sanitizeString(a.color, 20);
+      return {
+        id: sanitizeString(a.id, 40) || `arrow-${idx + 1}`,
+        fromX: clampPct100(a.fromX, 20),
+        fromY: clampPct100(a.fromY, 50),
+        toX: clampPct100(a.toX, 80),
+        toY: clampPct100(a.toY, 50),
+        label: sanitizeString(a.label, 80) || undefined,
+        color: /^#[0-9A-Fa-f]{6}$/.test(rawColor) ? rawColor : '#1D4ED8',
+        dashed: Boolean(a.dashed),
+      };
+    });
+
+  const rawLegend = Array.isArray(obj.legend) ? obj.legend : [];
+  const legend = rawLegend
+    .slice(0, 8)
+    .map((lRaw, idx) => {
+      const l = (lRaw ?? {}) as Record<string, unknown>;
+      const label = sanitizeString(l.label, 60);
+      if (!label) return null;
+      const rawColor = sanitizeString(l.color, 20);
+      return {
+        label,
+        color: /^#[0-9A-Fa-f]{6}$/.test(rawColor)
+          ? rawColor
+          : DIAGRAM_PIN_PALETTE[idx % DIAGRAM_PIN_PALETTE.length],
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+  const validDiagramTypes = new Set(['map', 'anatomy', 'physics', 'chemistry', 'flowchart', 'custom']);
+  const validBgModes = new Set(['image', 'vector', 'hybrid']);
+  const validFilters = new Set(['original', 'clean', 'bw', 'high-contrast']);
+
+  return {
+    diagramTitle: sanitizeString(obj.diagramTitle, 140) || undefined,
+    diagramType: validDiagramTypes.has(String(obj.diagramType))
+      ? (String(obj.diagramType) as 'map' | 'anatomy' | 'physics' | 'chemistry' | 'flowchart' | 'custom')
+      : ('map' as const),
+    backgroundMode: validBgModes.has(String(obj.backgroundMode))
+      ? (String(obj.backgroundMode) as 'image' | 'vector' | 'hybrid')
+      : ('hybrid' as const),
+    showLabels: obj.showLabels !== false,
+    showPinNumbers: obj.showPinNumbers !== false,
+    showLeaderLines: obj.showLeaderLines !== false,
+    showLegend: typeof obj.showLegend === 'boolean' ? obj.showLegend : legend.length > 0,
+    imageFilter: validFilters.has(String(obj.imageFilter))
+      ? (String(obj.imageFilter) as 'original' | 'clean' | 'bw' | 'high-contrast')
+      : ('clean' as const),
+    pins,
+    arrows: arrows.length > 0 ? arrows : undefined,
+    legend: legend.length > 0 ? legend : undefined,
   };
 }
 
@@ -1841,6 +2127,7 @@ async function buildExtractionUnits(
 const RICH_VISUAL_ELEMENTS_GUIDE = `RICH VISUAL DESIGN & IMAGE REPLICATION (choose the BEST layout automatically — NEVER flatten image tables or mind maps into plain bullets, and NEVER skip points from long notes):
 - "table" (tableHeaders, tableRows, tableHeaderTone, tableNote): ALWAYS use "table" to replicate ANY table, grid, schedule, matrix, weightage chart, differences chart, or structured tabular notes shown in an uploaded image/PDF — preserve EVERY column header in tableHeaders and EVERY visible row cell-for-cell in tableRows (even 8–20+ rows; overflow rows shift cleanly to continuation table slides automatically).
 - "mindmap" (mindmapData: { center, subtitle, style: "radial"|"tree", branches: [{ title, detail, children, accent }] }): ALWAYS use "mindmap" whenever an uploaded image/PDF shows a mind map, concept map, spider diagram, classification tree, hierarchy, or radial notes diagram — OR whenever structuring a central concept into visual branches + sub-points helps a teacher explain cleanly on the board. Use style "tree" for top-down branching hierarchies/classifications, and "radial" for central hub-and-spokes diagrams.
+- "labeled-diagram" (diagramData: { diagramType: "map"|"anatomy"|"physics"|"chemistry"|"flowchart"|"custom", backgroundMode: "hybrid", imageFilter: "clean", pins: [{ number, x, y, labelX, labelY, label, detail, region, color }], arrows: [{ fromX, fromY, toX, toY, label, color, dashed }], legend: [{ label, color }] }, sourceImageIndex: 0): ALWAYS use "labeled-diagram" for ANY handwritten map, geographical/political/river map, labeled biology/anatomy diagram, physics optics/circuit/force diagram, or chemistry apparatus drawing WITH labels or arrows! Put EVERY handwritten label as a pin with exact (x, y) anchor coordinates (0–100% of the image width/height) and clean spread-out (labelX, labelY) callout positions. Set sourceImageIndex to the 0-based index of the uploaded image so the clean scanned map stays faithfully behind the crisp editable labels!
 - "chart" (chartData: { type: "bar"|"horizontal-bar"|"line"|"area"|"pie"|"donut", unit, series: [{label, value}], sourceNote }): quantitative trends, percentages, distributions, comparisons, growth over years, topic weightage, composition/shares, or numerical graphs in the source.
 - "comparison" (comparisonLeft: {title, items}, comparisonRight: {title, items}): side-by-side "X vs Y" (e.g., Mitosis vs Meiosis, AC vs DC, Pros vs Cons, Old vs New).
 - "timeline" (timelineItems: [{label, title, body}]): historical events, stages, evolution, milestones, eras, or chronological sequences.
@@ -2446,7 +2733,7 @@ Rules:
       }. NEVER include "(A) ... (B) ... (C) ... (D) ..." options inside questionText or questionTextHi — put options strictly in options / optionsHi arrays. For "Match the Following" (List-I / List-II) or multi-statement questions, include every line separated by \\n inside questionText and questionTextHi. Keep explanations concise (1-2 short sentences) so the JSON always completes cleanly. NEVER leave an MCQ blank or put its answer only on the summary slide. Include questionNumber and ${
         includeAnswers ? 'correctAnswer and a clear explanation' : 'a brief hint in explanation'
       }.
-7. If the source shows any TABLE, replicate ALL its columns and rows cell-for-cell using "layout": "table". If the source shows any MIND MAP, spider diagram, concept tree, or hierarchy branches (or a topic benefits from hierarchical breakdown), build a "layout": "mindmap" slide with complete "mindmapData". For long notes (>5 bullets or >6 table rows), include ALL points so continuation slides preserve everything cleanly without losing any point.
+7. If the source shows any TABLE, replicate ALL its columns and rows cell-for-cell using "layout": "table". If the source shows any MIND MAP, spider diagram, concept tree, or hierarchy branches, build a "layout": "mindmap" slide with complete "mindmapData". If the source is a HANDWRITTEN MAP, geographic outline, or spatial LABELED DIAGRAM (rivers, passes, plateaus, borders, anatomy, circuit/apparatus labels), use "layout": "labeled-diagram", set "sourceImageIndex" to the 0-based image index, and extract EVERY handwritten pin/label verbatim (keeping Hindi/Devanagari or English) with accurate pinX/pinY and non-overlapping labelX/labelY (0–100%). For long notes (>5 bullets or >6 table rows), include ALL points so continuation slides preserve everything cleanly without losing any point.
 8. ${includeSummary ? 'Include a concise final "summary" slide.' : 'No final summary slide is strictly required.'}
 9. Deck type requirement: ${getDeckTypeGuide(deckType)}`;
 
@@ -2599,13 +2886,13 @@ Teacher's Request: ${prompt || 'Extract ALL questions and notes into a crisp dig
             jsonBuffer += ev.delta.text;
 
             const layoutMatches = jsonBuffer.match(
-              /"layout"\s*:\s*"(?:title|section|concept|two-column|card-grid-3|card-grid-4|table|chart|timeline|kpi-grid|process-flow|mindmap|comparison|quote|closing|formula|mcq-bilingual-stacked|mcq-bilingual|mcq|worked-example|summary)"/g,
+              /"layout"\s*:\s*"(?:title|section|concept|two-column|card-grid-3|card-grid-4|table|chart|timeline|kpi-grid|process-flow|mindmap|labeled-diagram|comparison|quote|closing|formula|mcq-bilingual-stacked|mcq-bilingual|mcq|worked-example|summary)"/g,
             );
             const slidesDetected = layoutMatches ? layoutMatches.length : 0;
 
             const titleMatches = Array.from(
               jsonBuffer.matchAll(
-                /"layout"\s*:\s*"(?:title|section|concept|formula|mcq-bilingual-stacked|mcq-bilingual|mcq|worked-example|summary)"[^{}]{0,260}?"title"\s*:\s*"([^"\\]{2,80})"/g,
+                /"layout"\s*:\s*"(?:title|section|concept|formula|labeled-diagram|mcq-bilingual-stacked|mcq-bilingual|mcq|worked-example|summary)"[^{}]{0,260}?"title"\s*:\s*"([^"\\]{2,80})"/g,
               ),
             );
             if (titleMatches.length > lastSeenTitleCount) {
@@ -2814,7 +3101,7 @@ CRITICAL RULES:
           ? 'use the printed answer key (उत्तर) if shown or solve accurately for correctAnswer, with concise explanation'
           : 'include a short hint in explanation'
       }.
-7. Replicate any image TABLE cell-for-cell using "layout": "table" (all headers & rows) and any MIND MAP / concept tree / spider diagram using "layout": "mindmap" with complete "mindmapData". Never skip points in long notes — preserve every bullet/row cleanly.
+7. Replicate any image TABLE cell-for-cell using "layout": "table" (all headers & rows), any MIND MAP / concept tree using "layout": "mindmap" with complete "mindmapData", and any HANDWRITTEN MAP / geographic outline / spatial LABELED DIAGRAM using "layout": "labeled-diagram" with "sourceImageIndex": 0 and complete "diagramData" (all handwritten labels verbatim with accurate 0–100% pinX/pinY and offset labelX/labelY). Never skip points in long notes — preserve every bullet/row cleanly.
 8. Deck format & rich visual elements style: ${getDeckTypeGuide(deckType)}`;
 
       const extractedSlides: Array<ReturnType<typeof normalizeSlide>> = [];
@@ -3051,7 +3338,9 @@ CRITICAL RULES:
         : [];
 
       const focusInstructionMap: Record<string, string> = {
-        auto: 'Automatically choose the exact native slide layout that best replicates each visual in the uploaded image(s): "table" for any table/grid/matrix, "mindmap" for any mind map/spider diagram/concept tree, "process-flow" for flowcharts/cycles/mechanisms, "chart" for graphs/quantitative charts, "comparison" for X-vs-Y tables/columns, "timeline" for date/stage progressions, "kpi-grid"/"card-grid-3"/"card-grid-4" for metric/box grids, "formula"/"worked-example" for equations & derivations, and "mcq" for questions.',
+        auto: 'Automatically choose the exact native slide layout that best replicates each visual in the uploaded image(s): "labeled-diagram" for ANY handwritten map, geography/river/district map, labeled anatomy/biology/physics/chemistry drawing or sketch with arrows & labels; "table" for any table/grid/matrix; "mindmap" for any mind map/spider diagram/concept tree; "process-flow" for flowcharts/cycles/mechanisms; "chart" for graphs/quantitative charts; "comparison" for X-vs-Y tables/columns; "timeline" for date/stage progressions; "kpi-grid"/"card-grid-3"/"card-grid-4" for metric/box grids; "formula"/"worked-example" for equations & derivations; and "mcq" for questions.',
+        'labeled-diagram':
+          'PRIORITY REPLICATION MODE (HANDWRITTEN MAP / LABELED DIAGRAM): Replicate the uploaded image as a crisp "labeled-diagram" slide preserving the source map image (sourceImageIndex: 0, backgroundMode: "hybrid", imageFilter: "clean"). Extract EVERY SINGLE handwritten label verbatim into diagramData.pins with EXACT normalized (x, y) anchor coordinates (0–100% of image width/height pointing directly to the labeled feature/organ/district/river/part), plus well-spaced non-overlapping (labelX, labelY) callout positions, arrows (fromX, fromY, toX, toY), and legend!',
         table: 'PRIORITY REPLICATION MODE: Replicate the uploaded image content primarily as exact, cell-for-cell "table" layout slide(s) preserving EVERY column header in tableHeaders and EVERY row in tableRows verbatim without summarizing or dropping rows.',
         mindmap: 'PRIORITY REPLICATION MODE: Replicate the uploaded image content primarily as structured "mindmap" layout slide(s) with complete mindmapData ({ center, subtitle, style: "radial" | "tree", branches: [{ title, detail, children, accent }] }). Use "tree" for top-down hierarchies and "radial" for central hub-and-spoke maps.',
         'process-flow': 'PRIORITY REPLICATION MODE: Replicate the uploaded image diagram/steps primarily as structured "process-flow" slide(s) preserving every step/node in flowSteps ([{ badge, title, detail }]).',
@@ -3079,6 +3368,106 @@ CRITICAL RULES:
         }
       }
 
+      // Dedicated precision path when user explicitly selects Handwritten Map / Labeled Diagram
+      const extractSingleMapSlide = async (
+        unitIndex: number,
+        imageUnit: Extract<ExtractionUnit, { kind: 'image' }>,
+      ) => {
+        const mapInteraction = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
+          ai.interactions.create({
+            model,
+            system_instruction: `You are an expert cartographer and scientific diagram annotator.
+Read the uploaded handwritten map, geography map, anatomy sketch, physics circuit, chemistry apparatus, or labeled drawing carefully (rotate mentally if sideways 90°/270°).
+Extract 100% of EVERY SINGLE handwritten label, arrow, region, river, peak, city, organ, or component label VERBATIM in its EXACT original language (pure Unicode Devanagari Hindi if Hindi, English if English).
+COORDINATE SYSTEM:
+- (0, 0) is the TOP-LEFT corner of the image.
+- (100, 100) is the BOTTOM-RIGHT corner of the image.
+- Put (x, y) DIRECTLY ON the feature/dot/tip/arrow-end where that label points (NOT on top of the handwritten word itself if an arrow points from the word to a region!).
+- Put (labelX, labelY) slightly spaced cleanly toward the nearest left or right margin (x ~ 10-20 for left-side features, x ~ 80-90 for right-side features) vertically sorted so callout boxes NEVER overlap!
+- Assign distinct crisp hex colors per category/region (and populate "legend" if regions/symbols are grouped).
+- Include directional arrows (fromX, fromY, toX, toY) for rivers, currents, forces, flows, or routes shown on the map.
+- Do NOT skip any faint, small, or angled handwritten label.`,
+            input: [
+              { type: 'image', mime_type: imageUnit.mimeType, data: imageUnit.base64 },
+              {
+                type: 'text',
+                text: `Extract EVERY label with exact (x, y) pin anchor coordinates (0–100%), clean (labelX, labelY) callout positions, arrows, and legend.\nTeacher note: ${topicPrompt}`,
+              },
+            ],
+            ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: MAP_LABEL_SCHEMA,
+            },
+            store: false,
+          }),
+        );
+        const mapParsed = safeParseJsonObject(mapInteraction.output_text || '');
+        if (!mapParsed) return null;
+        const normalizedDiagram = normalizeDiagramDataServer({
+          ...mapParsed,
+          backgroundMode: 'hybrid',
+          imageFilter: 'clean',
+        });
+        if (!normalizedDiagram) return null;
+        const notes = Array.isArray(mapParsed.notes)
+          ? mapParsed.notes.map((n) => sanitizeString(n, 200)).filter(Boolean)
+          : [];
+        const slide = normalizeSlide(
+          {
+            layout: 'labeled-diagram',
+            kicker:
+              normalizedDiagram.diagramType === 'map'
+                ? 'Labeled Map'
+                : 'Labeled Diagram',
+            title: sanitizeString(mapParsed.title, 160) || 'Labeled Map & Key',
+            subtitle: sanitizeString(mapParsed.subtitle, 220) || undefined,
+            diagramData: normalizedDiagram,
+            sourceImageIndex: unitIndex,
+            callout: notes.length > 0 ? notes.slice(0, 2).join(' · ') : undefined,
+            speakerNotes: notes.join('\n') || undefined,
+          },
+          unitIndex,
+        );
+        const readable = [
+          `Title: ${slide.title}`,
+          `Detected Structure: labeled-diagram (${normalizedDiagram.diagramType})`,
+          `Extracted Labels (${normalizedDiagram.pins.length}):`,
+          ...normalizedDiagram.pins.map(
+            (p) =>
+              `#${p.number} ${p.label} @ (${p.x}%, ${p.y}%)${p.detail ? ` — ${p.detail}` : ''}`,
+          ),
+        ].join('\n');
+        return { slide, readable };
+      };
+
+      if (replicationFocus === 'labeled-diagram' && units.some((u) => u.kind === 'image')) {
+        const stampedBase = Date.now();
+        const mapSlides = [];
+        const extractedParts: string[] = [];
+        for (let i = 0; i < units.length; i++) {
+          const u = units[i];
+          if (u.kind !== 'image') continue;
+          const result = await extractSingleMapSlide(i, u);
+          if (result) {
+            mapSlides.push({
+              ...result.slide,
+              id: `slide-${stampedBase}-map-${i}`,
+            });
+            extractedParts.push(result.readable);
+          }
+        }
+        if (mapSlides.length > 0) {
+          res.json({
+            slides: mapSlides,
+            extractedContent: extractedParts.join('\n\n'),
+            twoWayUsed: true,
+          });
+          return;
+        }
+      }
+
       // WAY 1: Exhaustive Content Extraction from Image / Document
       let extractedInventoryJson: Record<string, unknown> | null = null;
       let extractedContentText = '';
@@ -3093,15 +3482,16 @@ Your ONLY job in Stage 1 is to read the uploaded image(s)/document(s) line-by-li
 RULES:
 1. If an image is rotated 90° or 270°, read it cleanly upright.
 2. Preserve exact source language (keep Hindi Devanagari in clean Unicode Devanagari; keep English in English).
-3. If there is a TABLE, extract EVERY column header into tableHeaders and EVERY SINGLE row verbatim into tableRows.
-4. If there is a MIND MAP / CONCEPT TREE / DIAGRAM, extract the central topic, every main branch title, branch details, and EVERY child sub-node verbatim into branches.
-5. If there are NOTES, LISTS, FLOWCHARTS, LABELS, FORMULAS, or MCQs, extract EVERY single bullet, step, equation, label, and option verbatim into rawSections[].points / formulas.
-6. Cover 100% of the content presented in the image — nothing may be omitted.`,
+3. If there is a HANDWRITTEN MAP, GEOGRAPHY MAP, ANATOMY/BIOLOGY SKETCH, CIRCUIT, OR LABELED DIAGRAM with arrows/labels, set structureType to "labeled-diagram" and list EVERY label verbatim.
+4. If there is a TABLE, extract EVERY column header into tableHeaders and EVERY SINGLE row verbatim into tableRows.
+5. If there is a MIND MAP / CONCEPT TREE / DIAGRAM, extract the central topic, every main branch title, branch details, and EVERY child sub-node verbatim into branches.
+6. If there are NOTES, LISTS, FLOWCHARTS, LABELS, FORMULAS, or MCQs, extract EVERY single bullet, step, equation, label, and option verbatim into rawSections[].points / formulas.
+7. Cover 100% of the content presented in the image — nothing may be omitted.`,
               input: [
                 ...mediaContent,
                 {
                   type: 'text',
-                  text: `Extract a complete, zero-skip inventory of EVERY text item, heading, bullet, table cell, mind-map node, diagram label, formula, and question in the uploaded source.\nTeacher focus hint: ${replicationFocus}\nTeacher prompt: ${topicPrompt}`,
+                  text: `Extract a complete, zero-skip inventory of EVERY text item, heading, bullet, table cell, mind-map node, map/diagram label, formula, and question in the uploaded source.\nTeacher focus hint: ${replicationFocus}\nTeacher prompt: ${topicPrompt}`,
                 },
               ],
               ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
@@ -3127,6 +3517,30 @@ RULES:
         }
       }
 
+      // Auto-route to precision map/diagram pin extraction when Stage 1 detects a labeled map/diagram!
+      if (
+        extractedInventoryJson?.structureType === 'labeled-diagram' &&
+        units.length === 1 &&
+        units[0].kind === 'image'
+      ) {
+        try {
+          const mapResult = await extractSingleMapSlide(0, units[0]);
+          if (mapResult) {
+            res.json({
+              slides: [{ ...mapResult.slide, id: `slide-${Date.now()}-map-0` }],
+              extractedContent: mapResult.readable,
+              twoWayUsed: true,
+            });
+            return;
+          }
+        } catch (mapErr) {
+          console.warn(
+            'Precision map label extraction fallback to Stage 2:',
+            mapErr instanceof Error ? mapErr.message : String(mapErr),
+          );
+        }
+      }
+
       // WAY 2: PPT Structure Design covering 100% of extracted inventory + overflow preference
       const overflowDirective =
         overflowMode === 'fit'
@@ -3140,7 +3554,7 @@ ${
     ? `Target ${requestedCount} slide(s) and keep ALL extracted points neatly structured within them.`
     : requestedCount
       ? `Start with roughly ${requestedCount} slide(s)${units.length > 0 ? ', and add continuation slides whenever needed so 100% of extracted items fit cleanly' : ''}.`
-      : 'Create as many crisp 16:9 slide(s) as needed so 100% of every table, mind map, diagram, formula, and point from the extracted inventory is faithfully designed.'
+      : 'Create as many crisp 16:9 slide(s) as needed so 100% of every table, map, mind map, diagram, formula, and point from the extracted inventory is faithfully designed.'
 }
 CRITICAL RULES:
 1. Do NOT generate a duplicate cover "title" slide unless explicitly requested. Output ready-to-insert content/visual/MCQ slides.
@@ -3232,6 +3646,83 @@ CRITICAL RULES:
     } catch (err) {
       const mapped = mapGeminiError(err);
       console.error('Append slides error:', err instanceof Error ? err.message : String(err));
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // Dedicated 1-click handwritten map / labeled diagram pin extractor for any inserted slide image
+  app.post('/api/extract-map-labels', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const dataUrl = sanitizeString(body.imageDataUrl, 12_000_000);
+      const hint = sanitizeString(body.hint, 500);
+      if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+        res.status(400).json({ error: 'Provide a valid image to extract map/diagram labels.' });
+        return;
+      }
+      const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/i);
+      if (!match) {
+        res.status(400).json({ error: 'Supported formats: PNG, JPEG, or WebP.' });
+        return;
+      }
+      const mimeType = match[1].toLowerCase();
+      const base64 = match[2];
+
+      const ai = getGeminiClient();
+      const interaction = await runGeminiWithModelFallback((model, allowThinkingConfig) =>
+        ai.interactions.create({
+          model,
+          system_instruction: `You are an expert cartographer and scientific diagram annotator.
+Read the uploaded handwritten map, geography map, biology/anatomy diagram, physics sketch, or chemistry drawing carefully (rotate mentally if sideways).
+Extract 100% of EVERY SINGLE handwritten or printed label verbatim in its exact original language (keep Unicode Devanagari Hindi as Hindi, English as English).
+COORDINATE SYSTEM:
+- (0, 0) = top-left of image, (100, 100) = bottom-right of image.
+- (x, y) MUST sit DIRECTLY ON the geographic feature, river, peak, city, dot, organ, or component indicated (follow arrows to their tips!).
+- (labelX, labelY) should fan cleanly toward left/right edges so callout boxes never overlap.
+- Include directional arrows (fromX, fromY, toX, toY) for rivers, currents, forces, flows, or routes shown.
+- Group colors cleanly and provide a concise legend when applicable.`,
+          input: [
+            { type: 'image', mime_type: mimeType, data: base64 },
+            {
+              type: 'text',
+              text: `Extract every visible label, pin anchor coordinate, callout position, directional arrow, and legend.${hint ? `\nTeacher context: ${hint}` : ''}`,
+            },
+          ],
+          ...(allowThinkingConfig ? { generation_config: { thinking_level: 'low' as const } } : {}),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: MAP_LABEL_SCHEMA,
+          },
+          store: false,
+        }),
+      );
+
+      const parsed = safeParseJsonObject(interaction.output_text || '');
+      if (!parsed) {
+        res.status(502).json({ error: 'Could not detect labels on this image.' });
+        return;
+      }
+      const diagramData = normalizeDiagramDataServer({
+        ...parsed,
+        backgroundMode: 'hybrid',
+        imageFilter: 'clean',
+      });
+      if (!diagramData) {
+        res.status(502).json({ error: 'No labels detected. Try a clearer photo or add pins manually.' });
+        return;
+      }
+      res.json({
+        title: sanitizeString(parsed.title, 160) || 'Labeled Map',
+        subtitle: sanitizeString(parsed.subtitle, 220) || undefined,
+        diagramData,
+        notes: Array.isArray(parsed.notes)
+          ? parsed.notes.map((n) => sanitizeString(n, 200)).filter(Boolean)
+          : [],
+      });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      console.error('Map label extract error:', err instanceof Error ? err.message : String(err));
       res.status(mapped.status).json({ error: mapped.message });
     }
   });

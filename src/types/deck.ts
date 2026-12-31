@@ -20,6 +20,7 @@ export type SlideLayout =
   | 'kpi-grid'
   | 'process-flow'
   | 'mindmap'
+  | 'labeled-diagram'
   | 'image-text'
   | 'quote'
   | 'comparison'
@@ -79,6 +80,85 @@ export interface MindMapData {
   subtitle?: string;
   style?: 'radial' | 'tree';
   branches: MindMapBranch[];
+}
+
+export type ImageFilterMode = 'original' | 'clean' | 'bw' | 'high-contrast';
+
+export interface DiagramPin {
+  id: string;
+  number: number;
+  x: number; // 0-100% anchor on map/diagram
+  y: number; // 0-100% anchor on map/diagram
+  labelX?: number; // 0-100% callout box center X
+  labelY?: number; // 0-100% callout box center Y
+  label: string;
+  detail?: string;
+  color?: string;
+  showLeader?: boolean;
+  region?: string;
+}
+
+export interface DiagramArrow {
+  id: string;
+  fromX: number; // 0-100%
+  fromY: number; // 0-100%
+  toX: number; // 0-100%
+  toY: number; // 0-100%
+  label?: string;
+  color?: string;
+  dashed?: boolean;
+}
+
+export interface DiagramShape {
+  id: string;
+  kind: 'region' | 'ellipse' | 'box' | 'path';
+  x: number; // 0-100%
+  y: number; // 0-100%
+  width?: number; // 0-100%
+  height?: number; // 0-100%
+  points?: Array<{ x: number; y: number }>;
+  label?: string;
+  fill?: string;
+  stroke?: string;
+}
+
+export interface DiagramLegendItem {
+  label: string;
+  color: string;
+}
+
+export interface LabeledDiagramData {
+  diagramTitle?: string;
+  diagramType?: 'map' | 'anatomy' | 'physics' | 'chemistry' | 'flowchart' | 'custom';
+  backgroundMode?: 'image' | 'vector' | 'hybrid';
+  showLabels?: boolean;
+  showPinNumbers?: boolean;
+  showLeaderLines?: boolean;
+  showLegend?: boolean;
+  imageFilter?: ImageFilterMode;
+  aspectRatio?: number;
+  pins: DiagramPin[];
+  arrows?: DiagramArrow[];
+  shapes?: DiagramShape[];
+  legend?: DiagramLegendItem[];
+}
+
+export interface SlideImageOverlay {
+  id: string;
+  dataUrl: string;
+  name?: string;
+  x: number; // 0-100% of slide width
+  y: number; // 0-100% of slide height
+  width: number; // 0-100% of slide width
+  height: number; // 0-100% of slide height
+  naturalAspect?: number;
+  opacity?: number; // 0.1 - 1
+  fit?: 'contain' | 'cover';
+  borderRadius?: number; // logical px
+  shadow?: boolean;
+  border?: boolean;
+  filter?: ImageFilterMode;
+  caption?: string;
 }
 
 export interface McqOption {
@@ -156,6 +236,8 @@ export interface Slide {
   stats?: KpiStat[];
   flowSteps?: FlowStep[];
   mindmapData?: MindMapData;
+  diagramData?: LabeledDiagramData;
+  imageOverlays?: SlideImageOverlay[];
   elementOffsets?: Record<string, { dx: number; dy: number }>;
   slideFontScale?: number;
   fitToSlide?: boolean;

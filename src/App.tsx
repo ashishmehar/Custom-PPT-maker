@@ -17,6 +17,7 @@ import {
   WORKSPACE_NAV_VIEWS,
 } from './utils/seo';
 import { paginateOverflowSlides } from './utils/slidePagination';
+import { getImageAspectRatio } from './utils/imageEnhance';
 import {
   AppView,
   BrandKit,
@@ -36,6 +37,51 @@ function normalizeClientDedupeKey(value?: string): string {
     .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
     .trim()
     .slice(0, 60);
+}
+
+async function hydrateLabeledDiagramImages(
+  slides: Slide[],
+  sourceImages: Array<{ dataUrl?: string }>,
+): Promise<Slide[]> {
+  if (!Array.isArray(slides) || slides.length === 0 || sourceImages.length === 0) {
+    return slides;
+  }
+  return Promise.all(
+    slides.map(async (rawSlide) => {
+      const s = rawSlide as Slide & { sourceImageIndex?: number };
+      const idx =
+        typeof s.sourceImageIndex === 'number' && Number.isFinite(s.sourceImageIndex)
+          ? Math.max(0, Math.min(sourceImages.length - 1, Math.round(s.sourceImageIndex)))
+          : s.layout === 'labeled-diagram' && !s.imageDataUrl && sourceImages.length === 1
+            ? 0
+            : -1;
+      const { sourceImageIndex: _drop, ...cleanSlide } = s;
+      void _drop;
+      if (idx >= 0 && !cleanSlide.imageDataUrl && sourceImages[idx]?.dataUrl) {
+        const dataUrl = sourceImages[idx].dataUrl!;
+        const ratio = await getImageAspectRatio(dataUrl).catch(() => 1.33);
+        return {
+          ...cleanSlide,
+          imageDataUrl: dataUrl,
+          diagramData: cleanSlide.diagramData
+            ? {
+                ...cleanSlide.diagramData,
+                aspectRatio: cleanSlide.diagramData.aspectRatio || ratio,
+                imageFilter: cleanSlide.diagramData.imageFilter || 'clean',
+              }
+            : {
+                aspectRatio: ratio,
+                imageFilter: 'clean',
+                showLabels: true,
+                pins: [],
+                arrows: [],
+                legend: [],
+              },
+        };
+      }
+      return cleanSlide;
+    }),
+  );
 }
 
 function dedupeAndSortClientSlides(
@@ -590,7 +636,8 @@ export default function App() {
               if (!deckSubtitle && pageData.deckSubtitle) deckSubtitle = pageData.deckSubtitle;
               if (!detectedSubject && pageData.subject) detectedSubject = pageData.subject;
 
-              const pageSlides = Array.isArray(pageData.slides) ? pageData.slides : [];
+              const rawPageSlides = Array.isArray(pageData.slides) ? pageData.slides : [];
+              const pageSlides = await hydrateLabeledDiagramImages(rawPageSlides, [img]);
               pageSlidesBuckets[pageIdx] = pageSlides;
               totalSlidesFound += pageSlides.length;
 
@@ -1002,6 +1049,10 @@ export default function App() {
         };
       }
 
+      const hydratedStreamSlides = await hydrateLabeledDiagramImages(
+        data.slides,
+        payload.images,
+      );
       const now = new Date().toISOString();
       const newDeck: GeneratedDeck = {
         id: `deck-${Date.now()}`,
@@ -1011,7 +1062,7 @@ export default function App() {
         classLabel: brandKit.classLabel,
         deckType: payload.deckType,
         compilerTarget: payload.compilerTarget,
-        slides: paginateOverflowSlides(data.slides),
+        slides: paginateOverflowSlides(hydratedStreamSlides),
         brandKit: {
           ...brandKit,
           subject: data.subject || brandKit.subject,

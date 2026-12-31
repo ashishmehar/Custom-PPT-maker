@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BrandKit, Slide } from '../types/deck';
+import { BrandKit, Slide, SlideImageOverlay } from '../types/deck';
 import SlideCanvas from './SlideCanvas';
 
 interface ResponsiveSlideFrameProps {
@@ -14,6 +14,15 @@ interface ResponsiveSlideFrameProps {
   interactionMode?: 'edit' | 'move';
   selectedElementId?: string | null;
   onSelectElement?: (id: string | null) => void;
+  selectedOverlayId?: string | null;
+  onSelectOverlay?: (id: string | null) => void;
+  onConvertOverlayToMap?: (overlay: SlideImageOverlay) => void;
+  selectedPinId?: string | null;
+  onSelectPin?: (id: string | null) => void;
+  addPinMode?: boolean;
+  showGrid?: boolean;
+  showLabelsOverride?: boolean;
+  onSwitchToEdit?: () => void;
 }
 
 const LOGICAL_WIDTH = 920;
@@ -36,6 +45,15 @@ export default function ResponsiveSlideFrame({
   interactionMode = 'edit',
   selectedElementId = null,
   onSelectElement,
+  selectedOverlayId = null,
+  onSelectOverlay,
+  onConvertOverlayToMap,
+  selectedPinId = null,
+  onSelectPin,
+  addPinMode = false,
+  showGrid = false,
+  showLabelsOverride,
+  onSwitchToEdit,
 }: ResponsiveSlideFrameProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -85,6 +103,15 @@ export default function ResponsiveSlideFrame({
           interactionMode={interactionMode}
           selectedElementId={selectedElementId}
           onSelectElement={onSelectElement}
+          selectedOverlayId={selectedOverlayId}
+          onSelectOverlay={onSelectOverlay}
+          onConvertOverlayToMap={onConvertOverlayToMap}
+          selectedPinId={selectedPinId}
+          onSelectPin={onSelectPin}
+          addPinMode={addPinMode}
+          showGrid={showGrid}
+          showLabelsOverride={showLabelsOverride}
+          onSwitchToEdit={onSwitchToEdit}
         />
       </div>
     </div>

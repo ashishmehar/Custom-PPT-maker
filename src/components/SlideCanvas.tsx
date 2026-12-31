@@ -1,6 +1,6 @@
 import { Image as ImageIcon } from 'lucide-react';
-import { useState } from 'react';
-import { BrandKit, ChartData, McqOption, Slide } from '../types/deck';
+import { useRef, useState } from 'react';
+import { BrandKit, ChartData, McqOption, Slide, SlideImageOverlay } from '../types/deck';
 import {
   getResolvedMcq,
   getResolvedMcqHi,
@@ -10,8 +10,15 @@ import {
 } from '../utils/mcqHelpers';
 import { resolveSlideTheme } from '../utils/themeTokens';
 import InlineEditText from './InlineEditText';
+import LabeledDiagramStage from './LabeledDiagramStage';
 import MathBlock from './MathBlock';
-import MovableRegion, { RegionOffset } from './MovableRegion';
+import MovableRegion, {
+  MovableCanvasProvider,
+  RegionOffset,
+  useMovableCanvasHandlers,
+  VisualSelectionOverlay,
+} from './MovableRegion';
+import SlideImageOverlaysLayer from './SlideImageOverlaysLayer';
 
 interface SlideCanvasProps {
   slide: Slide;
@@ -25,6 +32,15 @@ interface SlideCanvasProps {
   interactionMode?: 'edit' | 'move';
   selectedElementId?: string | null;
   onSelectElement?: (id: string | null) => void;
+  selectedOverlayId?: string | null;
+  onSelectOverlay?: (id: string | null) => void;
+  onConvertOverlayToMap?: (overlay: SlideImageOverlay) => void;
+  selectedPinId?: string | null;
+  onSelectPin?: (id: string | null) => void;
+  addPinMode?: boolean;
+  showGrid?: boolean;
+  showLabelsOverride?: boolean;
+  onSwitchToEdit?: () => void;
 }
 
 /**
@@ -99,55 +115,65 @@ function SlideHeader({
     <div className="flex items-start justify-between gap-3 shrink-0">
       <div className="min-w-0 flex-1">
         {(kicker || canEdit) && (
-          <InlineEditText
-            as="div"
-            value={kicker || ''}
-            editable={canEdit}
-            placeholder="Add label"
-            ariaLabel="Slide label"
-            onChange={(next) => onUpdateSlide?.({ kicker: next })}
-            className={compact ? 'text-[5.5px] font-semibold mb-0.5' : 'font-semibold mb-1'}
-            style={{ color: accentColor, fontSize: fs(12.5) }}
-          />
+          <MovableRegion id="kicker" label="Kicker">
+            <InlineEditText
+              as="div"
+              value={kicker || ''}
+              editable={canEdit}
+              placeholder="Add label"
+              ariaLabel="Slide label"
+              onChange={(next) => onUpdateSlide?.({ kicker: next })}
+              className={compact ? 'text-[5.5px] font-semibold mb-0.5' : 'font-semibold mb-1'}
+              style={{ color: accentColor, fontSize: fs(12.5) }}
+            />
+          </MovableRegion>
         )}
-        <InlineEditText
-          as="h3"
-          value={title}
-          editable={canEdit}
-          multiline
-          placeholder="Click to add title"
-          ariaLabel="Slide title"
-          onChange={(next) => onUpdateSlide?.({ title: next })}
-          className={`font-bold leading-tight break-words ${compact ? 'text-[8.5px] truncate' : ''}`}
-          style={{ color: textColor, fontFamily: displayFont, fontSize: fs(26) }}
-        />
-        {showAccentRule && !compact && (
-          <div
-            className="mt-2 h-[2.5px] w-10 rounded-full"
-            style={{ backgroundColor: accentColor }}
-          />
-        )}
-        {(subtitle || (canEdit && subtitle !== undefined && subtitle !== '')) && !compact && (
+        <MovableRegion id="title" label="Heading">
           <InlineEditText
-            as="p"
-            value={subtitle || ''}
+            as="h3"
+            value={title}
             editable={canEdit}
             multiline
-            placeholder="Click to add subtitle"
-            ariaLabel="Slide subtitle"
-            onChange={(next) => onUpdateSlide?.({ subtitle: next })}
-            className="mt-1.5 leading-snug"
-            style={{ color: mutedColor, fontSize: fs(14) }}
+            placeholder="Click to add title"
+            ariaLabel="Slide title"
+            onChange={(next) => onUpdateSlide?.({ title: next })}
+            className={`font-bold leading-tight break-words ${compact ? 'text-[8.5px] truncate' : ''}`}
+            style={{ color: textColor, fontFamily: displayFont, fontSize: fs(26) }}
           />
+        </MovableRegion>
+        {showAccentRule && !compact && (
+          <MovableRegion id="accent" label="Accent Rule" className="w-fit">
+            <div
+              className="mt-2 h-[2.5px] w-10 rounded-full"
+              style={{ backgroundColor: accentColor }}
+            />
+          </MovableRegion>
+        )}
+        {(subtitle || (canEdit && subtitle !== undefined && subtitle !== '')) && !compact && (
+          <MovableRegion id="subtitle" label="Subtitle">
+            <InlineEditText
+              as="p"
+              value={subtitle || ''}
+              editable={canEdit}
+              multiline
+              placeholder="Click to add subtitle"
+              ariaLabel="Slide subtitle"
+              onChange={(next) => onUpdateSlide?.({ subtitle: next })}
+              className="mt-1.5 leading-snug"
+              style={{ color: mutedColor, fontSize: fs(14) }}
+            />
+          </MovableRegion>
         )}
       </div>
       {logoDataUrl && !compact && (
-        <img
-          src={logoDataUrl}
-          alt={instituteName}
-          referrerPolicy="no-referrer"
-          className="h-9 w-9 object-contain shrink-0 opacity-90"
-        />
+        <MovableRegion id="logo" label="Logo" className="shrink-0">
+          <img
+            src={logoDataUrl}
+            alt={instituteName}
+            referrerPolicy="no-referrer"
+            className="h-9 w-9 object-contain shrink-0 opacity-90"
+          />
+        </MovableRegion>
       )}
     </div>
   );
@@ -425,30 +451,19 @@ function SlideChartView({
   );
 }
 
-export default function SlideCanvas({
-  slide,
-  slideNumber,
-  totalSlides,
-  brandKit,
-  showAnswer = true,
-  compact = false,
-  editable = false,
-  onUpdateSlide,
-  interactionMode = 'edit',
-  selectedElementId = null,
-  onSelectElement,
-}: SlideCanvasProps) {
-  const { palette, instituteName, classLabel, footerText, logoDataUrl, instructorName, subject } =
-    brandKit;
-  const theme = resolveSlideTheme(palette, slide, slideNumber - 1);
-  const fontScale = slide.slideFontScale
-    ? normalizeFontScale(slide.slideFontScale)
-    : normalizeFontScale(brandKit.fontScale);
-  const fitMode = Boolean(slide.fitToSlide);
-  const fs = (px: number) => (compact ? undefined : `${Math.round(px * fontScale * 10) / 10}px`);
+export default function SlideCanvas(props: SlideCanvasProps) {
+  const {
+    slide,
+    compact = false,
+    editable = false,
+    onUpdateSlide,
+    interactionMode = 'edit',
+    selectedElementId = null,
+    onSelectElement,
+    onSwitchToEdit,
+  } = props;
+  const canvasRootRef = useRef<HTMLDivElement>(null);
   const moveActive = Boolean(editable && !compact && interactionMode === 'move' && onUpdateSlide);
-  const canEdit = Boolean(editable && !compact && onUpdateSlide && !moveActive);
-  const [editingStackedOpt, setEditingStackedOpt] = useState<'A' | 'B' | 'C' | 'D' | null>(null);
 
   const commitRegionOffset = (regionId: string, next: RegionOffset) => {
     if (!onUpdateSlide) return;
@@ -462,6 +477,65 @@ export default function SlideCanvas({
       elementOffsets: Object.keys(prevMap).length > 0 ? prevMap : undefined,
     });
   };
+
+  return (
+    <MovableCanvasProvider
+      rootRef={canvasRootRef}
+      moveMode={moveActive}
+      selectedId={selectedElementId ?? null}
+      offsets={compact ? undefined : slide.elementOffsets}
+      onSelect={onSelectElement}
+      onCommitOffset={commitRegionOffset}
+      onSwitchToEdit={onSwitchToEdit}
+    >
+      <SlideCanvasSurface
+        {...props}
+        canvasRootRef={canvasRootRef}
+        moveActive={moveActive}
+        commitRegionOffset={commitRegionOffset}
+      />
+    </MovableCanvasProvider>
+  );
+}
+
+function SlideCanvasSurface({
+  slide,
+  slideNumber,
+  totalSlides,
+  brandKit,
+  showAnswer = true,
+  compact = false,
+  editable = false,
+  onUpdateSlide,
+  selectedElementId = null,
+  onSelectElement,
+  selectedOverlayId = null,
+  onSelectOverlay,
+  onConvertOverlayToMap,
+  selectedPinId = null,
+  onSelectPin,
+  addPinMode = false,
+  showGrid = false,
+  showLabelsOverride,
+  canvasRootRef,
+  moveActive,
+  commitRegionOffset,
+}: SlideCanvasProps & {
+  canvasRootRef: React.RefObject<HTMLDivElement | null>;
+  moveActive: boolean;
+  commitRegionOffset: (regionId: string, next: RegionOffset) => void;
+}) {
+  const { palette, instituteName, classLabel, footerText, logoDataUrl, instructorName, subject } =
+    brandKit;
+  const theme = resolveSlideTheme(palette, slide, slideNumber - 1);
+  const fontScale = slide.slideFontScale
+    ? normalizeFontScale(slide.slideFontScale)
+    : normalizeFontScale(brandKit.fontScale);
+  const fitMode = Boolean(slide.fitToSlide);
+  const fs = (px: number) => (compact ? undefined : `${Math.round(px * fontScale * 10) / 10}px`);
+  const canEdit = Boolean(editable && !compact && onUpdateSlide && !moveActive);
+  const [editingStackedOpt, setEditingStackedOpt] = useState<'A' | 'B' | 'C' | 'D' | null>(null);
+  const movableHandlers = useMovableCanvasHandlers();
 
   const regionProps = (id: string, label: string) => ({
     id,
@@ -505,13 +579,12 @@ export default function SlideCanvas({
 
   return (
     <div
-      onClick={
-        moveActive
-          ? () => {
-              onSelectElement?.(null);
-            }
-          : undefined
-      }
+      ref={canvasRootRef}
+      {...movableHandlers}
+      onClick={() => {
+        if (selectedOverlayId) onSelectOverlay?.(null);
+        if (selectedPinId && !addPinMode) onSelectPin?.(null);
+      }}
       className={`slide-canvas-root relative aspect-[16/9] w-full overflow-hidden select-none flex flex-col justify-between ${scaleClass}`}
       style={{
         backgroundColor: theme.bg,
@@ -519,6 +592,27 @@ export default function SlideCanvas({
         fontFamily: theme.bodyFont,
       }}
     >
+      {/* Optional Alignment Grid (Editor Only) */}
+      {showGrid && !compact && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            zIndex: 35,
+            backgroundImage:
+              'linear-gradient(to right, rgba(37,99,235,0.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(37,99,235,0.14) 1px, transparent 1px)',
+            backgroundSize: '46px 46px',
+          }}
+        >
+          <div
+            className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-px"
+            style={{ backgroundColor: 'rgba(37,99,235,0.32)' }}
+          />
+          <div
+            className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-px"
+            style={{ backgroundColor: 'rgba(37,99,235,0.32)' }}
+          />
+        </div>
+      )}
       {/* Top crisp brand rule (omitted for minimal editorial themes) */}
       {theme.showTopRule && (
         <div
@@ -541,179 +635,205 @@ export default function SlideCanvas({
 
       {/* Main Slide Body — 5.5% horizontal, ~6% top, ~5% bottom safe area */}
       <div
-        className={`relative z-10 flex-1 flex flex-col justify-center overflow-hidden ${
+        className={`relative z-10 flex-1 flex flex-col justify-center ${
+          moveActive ? 'overflow-visible' : 'overflow-hidden'
+        } ${
           compact ? 'px-3 py-1.5' : 'px-[5.5%] pt-[5%] pb-[3.5%]'
         }`}
       >
         {/* Layout A: Cover / Title */}
         {slide.layout === 'title' && (
-          <MovableRegion {...regionProps('hero', 'Title Block')} className="flex flex-col justify-center h-full max-w-[82%]">
+          <MovableRegion {...regionProps('hero', 'Title Slide Group')} className="flex flex-col justify-center h-full max-w-[82%]">
             <div className={`flex items-center ${compact ? 'gap-1.5 mb-1.5' : 'gap-4 mb-5'}`}>
               {logoDataUrl && (
-                <img
-                  src={logoDataUrl}
-                  alt={instituteName}
-                  referrerPolicy="no-referrer"
-                  className={
-                    compact
-                      ? 'h-4 w-4 object-contain'
-                      : 'h-12 w-12 md:h-14 md:w-14 object-contain rounded'
-                  }
-                />
+                <MovableRegion {...regionProps('logo', 'Logo')} className="shrink-0">
+                  <img
+                    src={logoDataUrl}
+                    alt={instituteName}
+                    referrerPolicy="no-referrer"
+                    className={
+                      compact
+                        ? 'h-4 w-4 object-contain'
+                        : 'h-12 w-12 md:h-14 md:w-14 object-contain rounded'
+                    }
+                  />
+                </MovableRegion>
               )}
-              <InlineEditText
-                as="div"
-                value={slide.kicker || [instituteName, classLabel].filter(Boolean).join(' · ')}
-                editable={canEdit}
-                placeholder="Institute · Class"
-                ariaLabel="Cover label"
-                onChange={(next) => onUpdateSlide?.({ kicker: next })}
-                className={`font-semibold tracking-wide ${
-                  compact ? 'text-[6px]' : ''
-                }`}
-                style={{ color: theme.slideAccent, fontSize: fs(13) }}
-              />
+              <MovableRegion {...regionProps('kicker', 'Kicker / Label')} className="min-w-0">
+                <InlineEditText
+                  as="div"
+                  value={slide.kicker || [instituteName, classLabel].filter(Boolean).join(' · ')}
+                  editable={canEdit}
+                  placeholder="Institute · Class"
+                  ariaLabel="Cover label"
+                  onChange={(next) => onUpdateSlide?.({ kicker: next })}
+                  className={`font-semibold tracking-wide ${
+                    compact ? 'text-[6px]' : ''
+                  }`}
+                  style={{ color: theme.slideAccent, fontSize: fs(13) }}
+                />
+              </MovableRegion>
             </div>
-            <InlineEditText
-              as="h2"
-              value={slide.title}
-              editable={canEdit}
-              multiline
-              placeholder="Click to add presentation title"
-              ariaLabel="Presentation title"
-              onChange={(next) => onUpdateSlide?.({ title: next })}
-              className={`font-bold tracking-tight ${
-                compact ? 'text-[11px] leading-tight mb-1' : 'leading-[1.16] mb-4'
-              }`}
-              style={{
-                color: theme.text,
-                fontFamily: theme.displayFont,
-                fontSize: fs(39),
-                textWrap: 'balance',
-              }}
-            />
-            {(slide.subtitle || canEdit) && (
+            <MovableRegion {...regionProps('title', 'Main Title')}>
               <InlineEditText
-                as="p"
-                value={slide.subtitle || ''}
+                as="h2"
+                value={slide.title}
                 editable={canEdit}
                 multiline
-                placeholder="Click to add subtitle"
-                ariaLabel="Presentation subtitle"
-                onChange={(next) => onUpdateSlide?.({ subtitle: next })}
-                className={compact ? 'text-[6.5px] line-clamp-2' : 'max-w-2xl leading-snug'}
-                style={{ color: theme.textMuted, fontSize: fs(17) }}
+                placeholder="Click to add presentation title"
+                ariaLabel="Presentation title"
+                onChange={(next) => onUpdateSlide?.({ title: next })}
+                className={`font-bold tracking-tight ${
+                  compact ? 'text-[11px] leading-tight mb-1' : 'leading-[1.16] mb-4'
+                }`}
+                style={{
+                  color: theme.text,
+                  fontFamily: theme.displayFont,
+                  fontSize: fs(39),
+                  textWrap: 'balance',
+                }}
               />
+            </MovableRegion>
+            {(slide.subtitle || canEdit) && (
+              <MovableRegion {...regionProps('subtitle', 'Subtitle')}>
+                <InlineEditText
+                  as="p"
+                  value={slide.subtitle || ''}
+                  editable={canEdit}
+                  multiline
+                  placeholder="Click to add subtitle"
+                  ariaLabel="Presentation subtitle"
+                  onChange={(next) => onUpdateSlide?.({ subtitle: next })}
+                  className={compact ? 'text-[6.5px] line-clamp-2' : 'max-w-2xl leading-snug'}
+                  style={{ color: theme.textMuted, fontSize: fs(17) }}
+                />
+              </MovableRegion>
             )}
-            <div
-              className={compact ? 'mt-2 h-[2px] w-6' : 'mt-7 h-[3.5px] w-14 rounded-full'}
-              style={{ backgroundColor: theme.slideAccent }}
-            />
+            <MovableRegion {...regionProps('accent', 'Divider Line')} className="w-fit">
+              <div
+                className={compact ? 'mt-2 h-[2px] w-6' : 'mt-7 h-[3.5px] w-14 rounded-full'}
+                style={{ backgroundColor: theme.slideAccent }}
+              />
+            </MovableRegion>
             {!compact && (subject || instructorName) && (
-              <div className="mt-4" style={{ color: theme.textMuted, fontSize: fs(13) }}>
+              <MovableRegion {...regionProps('meta', 'Subject & Faculty')} className="mt-4 w-fit" style={{ color: theme.textMuted, fontSize: fs(13) }}>
                 {[subject, instructorName].filter(Boolean).map((part, i) => (
                   <span key={`${part}-${i}`}>
                     {i > 0 && <span className="mx-2 opacity-60">·</span>}
                     {part}
                   </span>
                 ))}
-              </div>
+              </MovableRegion>
             )}
           </MovableRegion>
         )}
 
         {/* Layout B: Section Divider */}
         {slide.layout === 'section' && (
-          <MovableRegion {...regionProps('hero', 'Section Block')} className="flex flex-col items-center justify-center text-center h-full px-6">
+          <MovableRegion {...regionProps('hero', 'Section Group')} className="flex flex-col items-center justify-center text-center h-full px-6">
             {theme.isBookend && (
-              <div
-                className={compact ? 'mb-1.5 h-[2px] w-5' : 'mb-5 h-[3.5px] w-12 rounded-full'}
-                style={{ backgroundColor: theme.slideAccent }}
-              />
+              <MovableRegion {...regionProps('accent', 'Divider Line')}>
+                <div
+                  className={compact ? 'mb-1.5 h-[2px] w-5' : 'mb-5 h-[3.5px] w-12 rounded-full'}
+                  style={{ backgroundColor: theme.slideAccent }}
+                />
+              </MovableRegion>
             )}
-            <InlineEditText
-              as="div"
-              value={slide.kicker || 'Section'}
-              editable={canEdit}
-              placeholder="Section"
-              ariaLabel="Section label"
-              onChange={(next) => onUpdateSlide?.({ kicker: next })}
-              className={
-                compact ? 'text-[5.5px] font-semibold mb-1' : 'font-semibold mb-3'
-              }
-              style={{ color: theme.slideAccent, fontSize: fs(13) }}
-            />
-            <InlineEditText
-              as="h2"
-              value={slide.title}
-              editable={canEdit}
-              multiline
-              placeholder="Click to add section title"
-              ariaLabel="Section title"
-              onChange={(next) => onUpdateSlide?.({ title: next })}
-              className={`font-bold ${
-                compact ? 'text-[10px]' : 'max-w-3xl leading-tight'
-              }`}
-              style={{
-                color: theme.text,
-                fontFamily: theme.displayFont,
-                fontSize: fs(40),
-                textWrap: 'balance',
-              }}
-            />
-            {(slide.subtitle || canEdit) && (
+            <MovableRegion {...regionProps('kicker', 'Section Label')}>
               <InlineEditText
-                as="p"
-                value={slide.subtitle || ''}
+                as="div"
+                value={slide.kicker || 'Section'}
+                editable={canEdit}
+                placeholder="Section"
+                ariaLabel="Section label"
+                onChange={(next) => onUpdateSlide?.({ kicker: next })}
+                className={
+                  compact ? 'text-[5.5px] font-semibold mb-1' : 'font-semibold mb-3'
+                }
+                style={{ color: theme.slideAccent, fontSize: fs(13) }}
+              />
+            </MovableRegion>
+            <MovableRegion {...regionProps('title', 'Section Title')}>
+              <InlineEditText
+                as="h2"
+                value={slide.title}
                 editable={canEdit}
                 multiline
-                placeholder="Click to add subtitle"
-                ariaLabel="Section subtitle"
-                onChange={(next) => onUpdateSlide?.({ subtitle: next })}
-                className={compact ? 'text-[6px] mt-1 max-w-[85%]' : 'mt-4 max-w-xl leading-snug'}
-                style={{ color: theme.textMuted, fontSize: fs(17) }}
+                placeholder="Click to add section title"
+                ariaLabel="Section title"
+                onChange={(next) => onUpdateSlide?.({ title: next })}
+                className={`font-bold ${
+                  compact ? 'text-[10px]' : 'max-w-3xl leading-tight'
+                }`}
+                style={{
+                  color: theme.text,
+                  fontFamily: theme.displayFont,
+                  fontSize: fs(40),
+                  textWrap: 'balance',
+                }}
               />
+            </MovableRegion>
+            {(slide.subtitle || canEdit) && (
+              <MovableRegion {...regionProps('subtitle', 'Section Subtitle')}>
+                <InlineEditText
+                  as="p"
+                  value={slide.subtitle || ''}
+                  editable={canEdit}
+                  multiline
+                  placeholder="Click to add subtitle"
+                  ariaLabel="Section subtitle"
+                  onChange={(next) => onUpdateSlide?.({ subtitle: next })}
+                  className={compact ? 'text-[6px] mt-1 max-w-[85%]' : 'mt-4 max-w-xl leading-snug'}
+                  style={{ color: theme.textMuted, fontSize: fs(17) }}
+                />
+              </MovableRegion>
             )}
           </MovableRegion>
         )}
 
         {/* Layout L: Closing / Thank You */}
         {slide.layout === 'closing' && (
-          <MovableRegion {...regionProps('hero', 'Closing Block')} className="flex flex-col items-center justify-center text-center h-full px-6">
-            <div
-              className={compact ? 'mb-2 h-[2px] w-5' : 'mb-6 h-[3.5px] w-12 rounded-full'}
-              style={{ backgroundColor: theme.slideAccent }}
-            />
-            <InlineEditText
-              as="h2"
-              value={slide.title}
-              editable={canEdit}
-              multiline
-              placeholder="Click to add closing title"
-              ariaLabel="Closing title"
-              onChange={(next) => onUpdateSlide?.({ title: next })}
-              className={`font-bold ${
-                compact ? 'text-[11px]' : 'leading-tight'
-              }`}
-              style={{
-                color: theme.text,
-                fontFamily: theme.displayFont,
-                fontSize: fs(42),
-                textWrap: 'balance',
-              }}
-            />
-            {(slide.subtitle || canEdit) && (
+          <MovableRegion {...regionProps('hero', 'Closing Group')} className="flex flex-col items-center justify-center text-center h-full px-6">
+            <MovableRegion {...regionProps('accent', 'Divider Line')}>
+              <div
+                className={compact ? 'mb-2 h-[2px] w-5' : 'mb-6 h-[3.5px] w-12 rounded-full'}
+                style={{ backgroundColor: theme.slideAccent }}
+              />
+            </MovableRegion>
+            <MovableRegion {...regionProps('title', 'Closing Title')}>
               <InlineEditText
-                as="p"
-                value={slide.subtitle || ''}
+                as="h2"
+                value={slide.title}
                 editable={canEdit}
                 multiline
-                placeholder="Click to add subtitle"
-                ariaLabel="Closing subtitle"
-                onChange={(next) => onUpdateSlide?.({ subtitle: next })}
-                className={compact ? 'text-[6px] mt-1 max-w-[85%]' : 'mt-4 max-w-xl leading-snug'}
-                style={{ color: theme.textMuted, fontSize: fs(17) }}
+                placeholder="Click to add closing title"
+                ariaLabel="Closing title"
+                onChange={(next) => onUpdateSlide?.({ title: next })}
+                className={`font-bold ${
+                  compact ? 'text-[11px]' : 'leading-tight'
+                }`}
+                style={{
+                  color: theme.text,
+                  fontFamily: theme.displayFont,
+                  fontSize: fs(42),
+                  textWrap: 'balance',
+                }}
               />
+            </MovableRegion>
+            {(slide.subtitle || canEdit) && (
+              <MovableRegion {...regionProps('subtitle', 'Closing Subtitle')}>
+                <InlineEditText
+                  as="p"
+                  value={slide.subtitle || ''}
+                  editable={canEdit}
+                  multiline
+                  placeholder="Click to add subtitle"
+                  ariaLabel="Closing subtitle"
+                  onChange={(next) => onUpdateSlide?.({ subtitle: next })}
+                  className={compact ? 'text-[6px] mt-1 max-w-[85%]' : 'mt-4 max-w-xl leading-snug'}
+                  style={{ color: theme.textMuted, fontSize: fs(17) }}
+                />
+              </MovableRegion>
             )}
           </MovableRegion>
         )}
@@ -748,7 +868,9 @@ export default function SlideCanvas({
               {/* Left 5-col feature panel */}
               <MovableRegion
                 {...regionProps('left', 'Left Feature Card')}
-                className={`col-span-5 flex flex-col justify-center overflow-hidden ${
+                className={`col-span-5 flex flex-col justify-center ${
+                  moveActive ? 'overflow-visible' : 'overflow-hidden'
+                } ${
                   compact ? 'rounded p-1.5' : 'rounded-2xl p-6'
                 }`}
                 style={{
@@ -769,140 +891,153 @@ export default function SlideCanvas({
                 }}
               >
                 {slide.leftPanel?.eyebrow && (
-                  <InlineEditText
-                    as="div"
-                    value={slide.leftPanel.eyebrow}
-                    editable={canEdit}
-                    ariaLabel="Panel eyebrow"
-                    onChange={(next) =>
-                      onUpdateSlide?.({
-                        leftPanel: {
-                          title: slide.leftPanel?.title || '',
-                          body: slide.leftPanel?.body || '',
-                          variant: slide.leftPanel?.variant || 'dark',
-                          eyebrow: next,
-                        },
-                      })
-                    }
-                    className={
-                      compact ? 'text-[5px] font-semibold mb-0.5' : 'font-semibold mb-2'
-                    }
-                    style={{
-                      color:
-                        slide.leftPanel?.variant === 'dark' || !slide.leftPanel?.variant
-                          ? palette.bookendAccent || theme.slideAccent
-                          : theme.slideAccent,
-                      fontSize: fs(12),
-                    }}
-                  />
+                  <MovableRegion {...regionProps('left-eyebrow', 'Panel Label')}>
+                    <InlineEditText
+                      as="div"
+                      value={slide.leftPanel.eyebrow}
+                      editable={canEdit}
+                      ariaLabel="Panel eyebrow"
+                      onChange={(next) =>
+                        onUpdateSlide?.({
+                          leftPanel: {
+                            title: slide.leftPanel?.title || '',
+                            body: slide.leftPanel?.body || '',
+                            variant: slide.leftPanel?.variant || 'dark',
+                            eyebrow: next,
+                          },
+                        })
+                      }
+                      className={
+                        compact ? 'text-[5px] font-semibold mb-0.5' : 'font-semibold mb-2'
+                      }
+                      style={{
+                        color:
+                          slide.leftPanel?.variant === 'dark' || !slide.leftPanel?.variant
+                            ? palette.bookendAccent || theme.slideAccent
+                            : theme.slideAccent,
+                        fontSize: fs(12),
+                      }}
+                    />
+                  </MovableRegion>
                 )}
                 {slide.leftPanel?.title && (
-                  <InlineEditText
-                    as="div"
-                    value={slide.leftPanel.title}
-                    editable={canEdit}
-                    multiline
-                    ariaLabel="Panel title"
-                    onChange={(next) =>
-                      onUpdateSlide?.({
-                        leftPanel: {
-                          eyebrow: slide.leftPanel?.eyebrow || '',
-                          body: slide.leftPanel?.body || '',
-                          variant: slide.leftPanel?.variant || 'dark',
-                          title: next,
-                        },
-                      })
-                    }
-                    className={
-                      compact ? 'text-[7px] font-bold leading-tight' : 'font-bold leading-snug'
-                    }
-                    style={{ fontFamily: theme.displayFont, fontSize: fs(21) }}
-                  />
+                  <MovableRegion {...regionProps('left-title', 'Panel Title')}>
+                    <InlineEditText
+                      as="div"
+                      value={slide.leftPanel.title}
+                      editable={canEdit}
+                      multiline
+                      ariaLabel="Panel title"
+                      onChange={(next) =>
+                        onUpdateSlide?.({
+                          leftPanel: {
+                            eyebrow: slide.leftPanel?.eyebrow || '',
+                            body: slide.leftPanel?.body || '',
+                            variant: slide.leftPanel?.variant || 'dark',
+                            title: next,
+                          },
+                        })
+                      }
+                      className={
+                        compact ? 'text-[7px] font-bold leading-tight' : 'font-bold leading-snug'
+                      }
+                      style={{ fontFamily: theme.displayFont, fontSize: fs(21) }}
+                    />
+                  </MovableRegion>
                 )}
                 {!compact && slide.leftPanel?.body && (
-                  <InlineEditText
-                    as="p"
-                    value={slide.leftPanel.body}
-                    editable={canEdit}
-                    multiline
-                    ariaLabel="Panel body"
-                    onChange={(next) =>
-                      onUpdateSlide?.({
-                        leftPanel: {
-                          eyebrow: slide.leftPanel?.eyebrow || '',
-                          title: slide.leftPanel?.title || '',
-                          variant: slide.leftPanel?.variant || 'dark',
-                          body: next,
-                        },
-                      })
-                    }
-                    className="mt-3 leading-relaxed opacity-90 whitespace-pre-line"
-                    style={{ fontSize: fs(13.5) }}
-                  />
+                  <MovableRegion {...regionProps('left-body', 'Panel Body')}>
+                    <InlineEditText
+                      as="p"
+                      value={slide.leftPanel.body}
+                      editable={canEdit}
+                      multiline
+                      ariaLabel="Panel body"
+                      onChange={(next) =>
+                        onUpdateSlide?.({
+                          leftPanel: {
+                            eyebrow: slide.leftPanel?.eyebrow || '',
+                            title: slide.leftPanel?.title || '',
+                            variant: slide.leftPanel?.variant || 'dark',
+                            body: next,
+                          },
+                        })
+                      }
+                      className="mt-3 leading-relaxed opacity-90 whitespace-pre-line"
+                      style={{ fontSize: fs(13.5) }}
+                    />
+                  </MovableRegion>
                 )}
               </MovableRegion>
 
               {/* Right 7-col content column */}
-              <MovableRegion {...regionProps('right', 'Right Notes Column')} className="col-span-7 flex flex-col justify-center min-w-0 overflow-hidden">
+              <MovableRegion {...regionProps('right', 'Right Column')} className={`col-span-7 flex flex-col justify-center min-w-0 ${moveActive ? 'overflow-visible' : 'overflow-hidden'}`}>
                 {slide.rightHeading && (
-                  <InlineEditText
-                    as="h4"
-                    value={slide.rightHeading}
-                    editable={canEdit}
-                    ariaLabel="Right column heading"
-                    onChange={(next) => onUpdateSlide?.({ rightHeading: next })}
-                    className={
-                      compact ? 'text-[6.5px] font-bold mb-0.5' : 'font-bold mb-2 leading-snug'
-                    }
-                    style={{
-                      color: theme.slideAccent,
-                      fontFamily: theme.displayFont,
-                      fontSize: fs(18.5),
-                    }}
-                  />
+                  <MovableRegion {...regionProps('right-heading', 'Right Heading')}>
+                    <InlineEditText
+                      as="h4"
+                      value={slide.rightHeading}
+                      editable={canEdit}
+                      ariaLabel="Right column heading"
+                      onChange={(next) => onUpdateSlide?.({ rightHeading: next })}
+                      className={
+                        compact ? 'text-[6.5px] font-bold mb-0.5' : 'font-bold mb-2 leading-snug'
+                      }
+                      style={{
+                        color: theme.slideAccent,
+                        fontFamily: theme.displayFont,
+                        fontSize: fs(18.5),
+                      }}
+                    />
+                  </MovableRegion>
                 )}
                 {slide.rightBody && !compact && (
-                  <InlineEditText
-                    as="p"
-                    value={slide.rightBody}
-                    editable={canEdit}
-                    multiline
-                    ariaLabel="Right column body"
-                    onChange={(next) => onUpdateSlide?.({ rightBody: next })}
-                    className="leading-relaxed mb-3.5 whitespace-pre-line"
-                    style={{ color: theme.text, fontSize: fs(14) }}
-                  />
-                )}
-                <ul className={compact ? 'space-y-0.5' : fitMode ? 'space-y-1.5' : 'space-y-2.5'}>
-                  {(slide.bullets || []).slice(0, compact ? 3 : fitMode ? 12 : 5).map((b, i) => (
-                    <li
-                      key={i}
-                      className={`flex items-start ${
-                        compact ? 'gap-1 text-[5.5px]' : 'gap-2.5'
-                      }`}
+                  <MovableRegion {...regionProps('right-body', 'Right Paragraph')}>
+                    <InlineEditText
+                      as="p"
+                      value={slide.rightBody}
+                      editable={canEdit}
+                      multiline
+                      ariaLabel="Right column body"
+                      onChange={(next) => onUpdateSlide?.({ rightBody: next })}
+                      className="leading-relaxed mb-3.5 whitespace-pre-line"
                       style={{ color: theme.text, fontSize: fs(14) }}
-                    >
-                      <span
-                        className={`rounded-full shrink-0 ${
-                          compact ? 'h-1 w-1 mt-1' : 'h-1.5 w-1.5 mt-2'
+                    />
+                  </MovableRegion>
+                )}
+                <MovableRegion {...regionProps('bullets', 'Bullet List')}>
+                  <ul className={compact ? 'space-y-0.5' : fitMode ? 'space-y-1.5' : 'space-y-2.5'}>
+                    {(slide.bullets || []).slice(0, compact ? 3 : fitMode ? 12 : 5).map((b, i) => (
+                      <MovableRegion
+                        key={i}
+                        {...regionProps(`bullet-${i}`, `Bullet ${i + 1}`)}
+                        className={`flex items-start ${
+                          compact ? 'gap-1 text-[5.5px]' : 'gap-2.5'
                         }`}
-                        style={{ backgroundColor: theme.slideAccent }}
-                      />
-                      <InlineEditText
-                        as="span"
-                        value={b}
-                        editable={canEdit}
-                        ariaLabel={`Bullet ${i + 1}`}
-                        onChange={(next) => {
-                          const updated = [...(slide.bullets || [])];
-                          updated[i] = next;
-                          onUpdateSlide?.({ bullets: updated });
-                        }}
-                        className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
-                      />
-                    </li>
-                  ))}
-                </ul>
+                        style={{ color: theme.text, fontSize: fs(14) }}
+                      >
+                        <span
+                          className={`rounded-full shrink-0 ${
+                            compact ? 'h-1 w-1 mt-1' : 'h-1.5 w-1.5 mt-2'
+                          }`}
+                          style={{ backgroundColor: theme.slideAccent }}
+                        />
+                        <InlineEditText
+                          as="span"
+                          value={b}
+                          editable={canEdit}
+                          ariaLabel={`Bullet ${i + 1}`}
+                          onChange={(next) => {
+                            const updated = [...(slide.bullets || [])];
+                            updated[i] = next;
+                            onUpdateSlide?.({ bullets: updated });
+                          }}
+                          className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
+                        />
+                      </MovableRegion>
+                    ))}
+                  </ul>
+                </MovableRegion>
               </MovableRegion>
             </div>
           </div>
@@ -939,8 +1074,9 @@ export default function SlideCanvas({
                 const cardAccent =
                   card.accent === 'secondary' ? palette.accent : palette.primary;
                 return (
-                  <div
+                  <MovableRegion
                     key={i}
+                    {...regionProps(`card-${i}`, `Card ${i + 1}`)}
                     className={`flex flex-col justify-start border ${
                       compact ? 'rounded p-1.5' : 'rounded-2xl p-6 min-h-[180px]'
                     }`}
@@ -995,7 +1131,7 @@ export default function SlideCanvas({
                         style={{ color: theme.textMuted, fontSize: fs(13) }}
                       />
                     )}
-                  </div>
+                  </MovableRegion>
                 );
               })}
             </MovableRegion>
@@ -1033,8 +1169,9 @@ export default function SlideCanvas({
                 const cardAccent =
                   card.accent === 'secondary' ? palette.accent : palette.primary;
                 return (
-                  <div
+                  <MovableRegion
                     key={i}
+                    {...regionProps(`card-${i}`, `Card ${i + 1}`)}
                     className={`flex items-start border ${
                       compact ? 'rounded p-1.5 gap-1.5' : 'rounded-2xl p-5 gap-4'
                     }`}
@@ -1095,7 +1232,7 @@ export default function SlideCanvas({
                         />
                       )}
                     </div>
-                  </div>
+                  </MovableRegion>
                 );
               })}
             </MovableRegion>
@@ -1205,12 +1342,14 @@ export default function SlideCanvas({
                 </table>
               </div>
               {slide.tableNote && !compact && (
-                <p
-                  className="mt-3 font-medium"
-                  style={{ color: palette.primary, fontSize: fs(12) }}
-                >
-                  {slide.tableNote}
-                </p>
+                <MovableRegion {...regionProps('table-note', 'Table Note')} className="mt-3 w-fit">
+                  <p
+                    className="font-medium"
+                    style={{ color: palette.primary, fontSize: fs(12) }}
+                  >
+                    {slide.tableNote}
+                  </p>
+                </MovableRegion>
               )}
             </MovableRegion>
           </div>
@@ -1260,9 +1399,11 @@ export default function SlideCanvas({
                 fontScale={fontScale}
               />
               {slide.chartData?.sourceNote && !compact && (
-                <p className="mt-2.5" style={{ color: theme.textMuted, fontSize: fs(11.5) }}>
-                  {slide.chartData.sourceNote}
-                </p>
+                <MovableRegion {...regionProps('chart-note', 'Chart Note')} className="mt-2.5 w-fit">
+                  <p style={{ color: theme.textMuted, fontSize: fs(11.5) }}>
+                    {slide.chartData.sourceNote}
+                  </p>
+                </MovableRegion>
               )}
             </MovableRegion>
           </div>
@@ -1311,7 +1452,11 @@ export default function SlideCanvas({
                   {items.map((item, idx) => {
                     const nodeColor = idx % 2 === 0 ? theme.slideAccent : theme.secondaryAccent;
                     return (
-                      <div key={idx} className="flex flex-col items-center text-center min-w-0">
+                      <MovableRegion
+                        key={idx}
+                        {...regionProps(`timeline-${idx}`, `Milestone ${idx + 1}`)}
+                        className="flex flex-col items-center text-center min-w-0"
+                      >
                         <div
                           className={`rounded-full flex items-center justify-center font-bold tabular-nums border-2 shrink-0 ${
                             compact ? 'h-3.5 w-3.5 text-[4.5px] mb-0.5' : 'h-12 w-12 text-xs mb-3.5 shadow-sm'
@@ -1370,7 +1515,7 @@ export default function SlideCanvas({
                             />
                           )}
                         </div>
-                      </div>
+                      </MovableRegion>
                     );
                   })}
                 </div>
@@ -1435,8 +1580,9 @@ export default function SlideCanvas({
                 {stats.map((st, idx) => {
                   const accentCol = idx % 2 === 0 ? theme.slideAccent : theme.secondaryAccent;
                   return (
-                    <div
+                    <MovableRegion
                       key={idx}
+                      {...regionProps(`kpi-${idx}`, `Stat ${idx + 1}`)}
                       className={`border flex flex-col justify-between ${
                         compact ? 'rounded p-1.5' : 'rounded-2xl p-6 min-h-[190px]'
                       }`}
@@ -1499,7 +1645,7 @@ export default function SlideCanvas({
                           />
                         )}
                       </div>
-                    </div>
+                    </MovableRegion>
                   );
                 })}
               </MovableRegion>
@@ -1563,7 +1709,8 @@ export default function SlideCanvas({
                   const accentCol = idx % 2 === 0 ? theme.slideAccent : theme.secondaryAccent;
                   return (
                     <div key={idx} className="flex items-center flex-1 min-w-0">
-                      <div
+                      <MovableRegion
+                        {...regionProps(`flow-${idx}`, `Step ${idx + 1}`)}
                         className={`flex-1 h-full border flex flex-col justify-start min-w-0 ${
                           compact ? 'rounded p-1' : 'rounded-2xl p-4 min-h-[175px]'
                         }`}
@@ -1608,7 +1755,7 @@ export default function SlideCanvas({
                             style={{ color: theme.textMuted, fontSize: fs(12.2) }}
                           />
                         )}
-                      </div>
+                      </MovableRegion>
                       {idx < steps.length - 1 && (
                         <div
                           className={`shrink-0 font-bold select-none ${compact ? 'px-0.5 text-[6px]' : 'px-1.5 text-xl'}`}
@@ -1645,6 +1792,94 @@ export default function SlideCanvas({
             </div>
           );
         })()}
+
+        {/* Labeled Handwritten Map / Diagram Layout */}
+        {slide.layout === 'labeled-diagram' && (
+          <div className="h-full flex flex-col min-h-0">
+            <MovableRegion {...regionProps('header', 'Title & Subtitle')}>
+              {slide.kicker && (
+                <MovableRegion
+                  {...regionProps('kicker', 'Kicker')}
+                  className={
+                    compact
+                      ? 'text-[4.5px] font-bold uppercase tracking-[0.12em] mb-0.5'
+                      : 'text-[10.5px] font-bold uppercase tracking-[0.14em] mb-1'
+                  }
+                  style={{ color: theme.slideAccent }}
+                >
+                  <InlineEditText
+                    value={slide.kicker}
+                    editable={canEdit}
+                    ariaLabel="Slide kicker"
+                    onChange={(next) => onUpdateSlide?.({ kicker: next })}
+                  />
+                </MovableRegion>
+              )}
+              <div className="flex items-baseline justify-between gap-3">
+                <MovableRegion {...regionProps('title', 'Heading')} className="min-w-0">
+                  <h2
+                    className={
+                      compact
+                        ? 'text-[9px] font-bold leading-tight truncate'
+                        : 'text-[23px] md:text-[26px] font-bold leading-tight tracking-tight'
+                    }
+                    style={{
+                      color: theme.text,
+                      fontFamily: theme.displayFont,
+                      fontSize: fs(24),
+                    }}
+                  >
+                    <InlineEditText
+                      value={slide.title || 'Labeled Map / Diagram'}
+                      editable={canEdit}
+                      ariaLabel="Diagram slide title"
+                      onChange={(next) => onUpdateSlide?.({ title: next })}
+                    />
+                  </h2>
+                </MovableRegion>
+                {!compact && slide.subtitle && (
+                  <MovableRegion {...regionProps('subtitle', 'Subtitle')} className="shrink-0 max-w-[38%]">
+                    <p
+                      className="text-[12px] truncate"
+                      style={{ color: theme.textMuted }}
+                    >
+                      <InlineEditText
+                        value={slide.subtitle}
+                        editable={canEdit}
+                        ariaLabel="Diagram subtitle"
+                        onChange={(next) => onUpdateSlide?.({ subtitle: next })}
+                      />
+                    </p>
+                  </MovableRegion>
+                )}
+              </div>
+              <MovableRegion {...regionProps('accent', 'Accent Line')} className="w-fit">
+                <div
+                  className={compact ? 'h-[1px] w-6 mt-0.5 mb-1' : 'h-[2.5px] w-12 mt-1.5 mb-2.5'}
+                  style={{ backgroundColor: theme.slideAccent }}
+                />
+              </MovableRegion>
+            </MovableRegion>
+
+            <MovableRegion
+              {...regionProps('diagram', 'Labeled Map / Diagram')}
+              className="flex-1 min-h-0 flex flex-col"
+            >
+              <LabeledDiagramStage
+                slide={slide}
+                theme={theme}
+                fontScale={fontScale}
+                compact={compact}
+                editable={Boolean(editable && !compact && !moveActive)}
+                addPinMode={addPinMode}
+                selectedPinId={selectedPinId}
+                onSelectPin={onSelectPin}
+                onUpdateSlide={onUpdateSlide}
+                showLabelsOverride={showLabelsOverride}
+              />
+            </MovableRegion>
+          </div>
+        )}
 
         {/* Mind Map / Concept Tree Diagram Layout */}
         {slide.layout === 'mindmap' && (() => {
@@ -1724,7 +1959,8 @@ export default function SlideCanvas({
                 >
                   {/* Top Root Node */}
                   <div className="flex justify-center shrink-0">
-                    <div
+                    <MovableRegion
+                      {...regionProps('mindmap-center', 'Center Topic')}
                       className={`text-center shadow-xs ${
                         compact ? 'rounded px-2 py-0.5 max-w-[65%]' : 'rounded-xl px-5 py-2.5 min-w-[210px] max-w-[440px]'
                       }`}
@@ -1753,7 +1989,7 @@ export default function SlideCanvas({
                           style={{ fontSize: fs(11) }}
                         />
                       )}
-                    </div>
+                    </MovableRegion>
                   </div>
 
                   {/* Connector Trunk & Bus */}
@@ -1805,9 +2041,12 @@ export default function SlideCanvas({
                           ? theme.secondaryAccent
                           : theme.slideAccent;
                       return (
-                        <div
+                        <MovableRegion
                           key={bIdx}
-                          className={`border flex flex-col justify-start min-w-0 overflow-hidden ${
+                          {...regionProps(`mindmap-branch-${bIdx}`, `Branch ${bIdx + 1}`)}
+                          className={`border flex flex-col justify-start min-w-0 ${
+                            moveActive ? 'overflow-visible' : 'overflow-hidden'
+                          } ${
                             compact ? 'rounded p-1' : 'rounded-xl p-2.5'
                           }`}
                           style={{
@@ -1874,7 +2113,7 @@ export default function SlideCanvas({
                               ))}
                             </ul>
                           )}
-                        </div>
+                        </MovableRegion>
                       );
                     })}
                   </div>
@@ -1894,8 +2133,9 @@ export default function SlideCanvas({
                 ? theme.secondaryAccent
                 : theme.slideAccent;
             return (
-              <div
+              <MovableRegion
                 key={realIdx}
+                {...regionProps(`mindmap-branch-${realIdx}`, `Branch ${realIdx + 1}`)}
                 className={`border min-w-0 ${
                   compact ? 'rounded p-1' : 'rounded-xl px-3.5 py-2.5 shadow-xs'
                 }`}
@@ -1960,7 +2200,7 @@ export default function SlideCanvas({
                     ))}
                   </ul>
                 )}
-              </div>
+              </MovableRegion>
             );
           };
 
@@ -2041,7 +2281,8 @@ export default function SlideCanvas({
 
                 {/* Central Hub */}
                 <div className="relative z-10 w-[28%] flex items-center justify-center">
-                  <div
+                  <MovableRegion
+                    {...regionProps('mindmap-center', 'Center Topic')}
                     className={`w-full text-center shadow-sm border-2 ${
                       compact ? 'rounded-md px-1.5 py-1' : 'rounded-2xl px-4 py-4'
                     }`}
@@ -2073,7 +2314,7 @@ export default function SlideCanvas({
                         style={{ fontSize: fs(11.5) }}
                       />
                     )}
-                  </div>
+                  </MovableRegion>
                 </div>
 
                 {/* Right Branches */}
@@ -2112,112 +2353,123 @@ export default function SlideCanvas({
                 compact ? 'gap-1.5 mt-1' : 'gap-7 mt-4'
               }`}
             >
-              <MovableRegion
-                {...regionProps('image', 'Image Frame')}
-                className="col-span-6 h-full flex flex-col justify-center"
-              >
-                <div
-                  className={`relative overflow-hidden border flex flex-col items-center justify-center text-center ${
-                    compact ? 'h-16 rounded' : 'h-[245px] md:h-[268px] rounded-2xl'
-                  }`}
-                  style={{
-                    backgroundColor: theme.surfaceSoft,
-                    borderColor: theme.surfaceBorder,
-                  }}
+              <div className="col-span-6 h-full flex flex-col justify-center">
+                <MovableRegion
+                  {...regionProps('image', 'Image Frame')}
+                  className="w-full flex flex-col justify-center"
                 >
-                  {slide.imageDataUrl ? (
-                    <img
-                      src={slide.imageDataUrl}
-                      alt={slide.imageCaption || slide.title}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <>
-                      <ImageIcon
-                        className={compact ? 'h-3 w-3 mb-0.5' : 'h-8 w-8 mb-2'}
-                        style={{ color: theme.textMuted }}
+                  <div
+                    className={`relative overflow-hidden border flex flex-col items-center justify-center text-center ${
+                      compact ? 'h-16 rounded' : 'h-[245px] md:h-[268px] rounded-2xl'
+                    }`}
+                    style={{
+                      backgroundColor: theme.surfaceSoft,
+                      borderColor: theme.surfaceBorder,
+                    }}
+                  >
+                    {slide.imageDataUrl ? (
+                      <img
+                        src={slide.imageDataUrl}
+                        alt={slide.imageCaption || slide.title}
+                        className="w-full h-full object-cover"
                       />
-                      <span
-                        className={compact ? 'text-[5px] font-medium' : 'font-medium'}
-                        style={{ color: theme.textMuted, fontSize: fs(12) }}
-                      >
-                        {slide.imageLabel || 'Visual placeholder'}
-                      </span>
-                    </>
-                  )}
-                </div>
+                    ) : (
+                      <>
+                        <ImageIcon
+                          className={compact ? 'h-3 w-3 mb-0.5' : 'h-8 w-8 mb-2'}
+                          style={{ color: theme.textMuted }}
+                        />
+                        <span
+                          className={compact ? 'text-[5px] font-medium' : 'font-medium'}
+                          style={{ color: theme.textMuted, fontSize: fs(12) }}
+                        >
+                          {slide.imageLabel || 'Visual placeholder'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </MovableRegion>
                 {slide.imageCaption && !compact && (
-                  <p className="mt-2" style={{ color: theme.textMuted, fontSize: fs(11) }}>
-                    {slide.imageCaption}
-                  </p>
+                  <MovableRegion {...regionProps('image-caption', 'Image Caption')} className="mt-2 w-fit">
+                    <p style={{ color: theme.textMuted, fontSize: fs(11) }}>
+                      {slide.imageCaption}
+                    </p>
+                  </MovableRegion>
                 )}
-              </MovableRegion>
+              </div>
 
               <MovableRegion
                 {...regionProps('right', 'Right Column')}
                 className="col-span-6 flex flex-col justify-center min-w-0"
               >
                 {slide.rightHeading && (
-                  <InlineEditText
-                    as="h4"
-                    value={slide.rightHeading}
-                    editable={canEdit}
-                    multiline
-                    ariaLabel="Right column heading"
-                    onChange={(next) => onUpdateSlide?.({ rightHeading: next })}
-                    className={
-                      compact ? 'text-[6.5px] font-bold mb-0.5' : 'font-bold mb-2 leading-snug'
-                    }
-                    style={{
-                      color: theme.text,
-                      fontFamily: theme.displayFont,
-                      fontSize: fs(19.5),
-                    }}
-                  />
+                  <MovableRegion {...regionProps('right-heading', 'Right Heading')}>
+                    <InlineEditText
+                      as="h4"
+                      value={slide.rightHeading}
+                      editable={canEdit}
+                      multiline
+                      ariaLabel="Right column heading"
+                      onChange={(next) => onUpdateSlide?.({ rightHeading: next })}
+                      className={
+                        compact ? 'text-[6.5px] font-bold mb-0.5' : 'font-bold mb-2 leading-snug'
+                      }
+                      style={{
+                        color: theme.text,
+                        fontFamily: theme.displayFont,
+                        fontSize: fs(19.5),
+                      }}
+                    />
+                  </MovableRegion>
                 )}
                 {slide.rightBody && !compact && (
-                  <InlineEditText
-                    as="p"
-                    value={slide.rightBody}
-                    editable={canEdit}
-                    multiline
-                    ariaLabel="Right column body"
-                    onChange={(next) => onUpdateSlide?.({ rightBody: next })}
-                    className="leading-relaxed mb-3.5"
-                    style={{ color: theme.textMuted, fontSize: fs(13.5) }}
-                  />
+                  <MovableRegion {...regionProps('right-body', 'Right Paragraph')}>
+                    <InlineEditText
+                      as="p"
+                      value={slide.rightBody}
+                      editable={canEdit}
+                      multiline
+                      ariaLabel="Right column body"
+                      onChange={(next) => onUpdateSlide?.({ rightBody: next })}
+                      className="leading-relaxed mb-3.5"
+                      style={{ color: theme.textMuted, fontSize: fs(13.5) }}
+                    />
+                  </MovableRegion>
                 )}
-                <ul className={compact ? 'space-y-0.5' : fitMode ? 'space-y-1' : 'space-y-2'}>
-                  {(slide.bullets || []).slice(0, compact ? 3 : fitMode ? 12 : 4).map((b, i) => (
-                    <li
-                      key={i}
-                      className={`flex items-start ${
-                        compact ? 'gap-1 text-[5.5px]' : 'gap-2.5'
-                      }`}
-                      style={{ color: theme.text, fontSize: fs(13.5) }}
-                    >
-                      <span
-                        className={`rounded-full shrink-0 ${
-                          compact ? 'h-1 w-1 mt-1' : 'h-1.5 w-1.5 mt-2'
-                        }`}
-                        style={{ backgroundColor: palette.accent }}
-                      />
-                      <InlineEditText
-                        as="span"
-                        value={b}
-                        editable={canEdit}
-                        multiline
-                        ariaLabel={`Bullet ${i + 1}`}
-                        onChange={(next) => {
-                          const updated = [...(slide.bullets || [])];
-                          updated[i] = next;
-                          onUpdateSlide?.({ bullets: updated });
-                        }}
-                        className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
-                      />
-                    </li>
-                  ))}
-                </ul>
+                <MovableRegion {...regionProps('bullets', 'Bullet List')}>
+                  <ul className={compact ? 'space-y-0.5' : fitMode ? 'space-y-1' : 'space-y-2'}>
+                    {(slide.bullets || []).slice(0, compact ? 3 : fitMode ? 12 : 4).map((b, i) => (
+                      <MovableRegion key={i} {...regionProps(`bullet-${i}`, `Bullet ${i + 1}`)}>
+                        <li
+                          className={`flex items-start ${
+                            compact ? 'gap-1 text-[5.5px]' : 'gap-2.5'
+                          }`}
+                          style={{ color: theme.text, fontSize: fs(13.5) }}
+                        >
+                          <span
+                            className={`rounded-full shrink-0 ${
+                              compact ? 'h-1 w-1 mt-1' : 'h-1.5 w-1.5 mt-2'
+                            }`}
+                            style={{ backgroundColor: palette.accent }}
+                          />
+                          <InlineEditText
+                            as="span"
+                            value={b}
+                            editable={canEdit}
+                            multiline
+                            ariaLabel={`Bullet ${i + 1}`}
+                            onChange={(next) => {
+                              const updated = [...(slide.bullets || [])];
+                              updated[i] = next;
+                              onUpdateSlide?.({ bullets: updated });
+                            }}
+                            className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
+                          />
+                        </li>
+                      </MovableRegion>
+                    ))}
+                  </ul>
+                </MovableRegion>
               </MovableRegion>
             </div>
           </div>
@@ -2237,39 +2489,45 @@ export default function SlideCanvas({
             >
               “
             </div>
-            <InlineEditText
-              as="blockquote"
-              value={slide.quoteText || slide.title}
-              editable={canEdit}
-              multiline
-              placeholder="Click to add quote"
-              ariaLabel="Quote text"
-              onChange={(next) => onUpdateSlide?.({ quoteText: next })}
-              className={`font-bold leading-snug ${
-                compact ? 'text-[8px] line-clamp-3' : 'leading-[1.35]'
-              }`}
-              style={{
-                color: theme.text,
-                fontFamily: theme.displayFont,
-                fontSize: fs(26),
-                textWrap: 'balance',
-              }}
-            />
-            <div
-              className={compact ? 'my-1.5 h-[1.5px] w-5' : 'my-6 h-[3px] w-12 rounded-full'}
-              style={{ backgroundColor: palette.primary }}
-            />
-            {(slide.quoteAttribution || canEdit) && (
+            <MovableRegion {...regionProps('quote-text', 'Quote Text')}>
               <InlineEditText
-                as="div"
-                value={slide.quoteAttribution || ''}
+                as="blockquote"
+                value={slide.quoteText || slide.title}
                 editable={canEdit}
-                placeholder="Click to add attribution"
-                ariaLabel="Quote attribution"
-                onChange={(next) => onUpdateSlide?.({ quoteAttribution: next })}
-                className={compact ? 'text-[5.5px]' : 'font-medium'}
-                style={{ color: theme.textMuted, fontSize: fs(13.5) }}
+                multiline
+                placeholder="Click to add quote"
+                ariaLabel="Quote text"
+                onChange={(next) => onUpdateSlide?.({ quoteText: next })}
+                className={`font-bold leading-snug ${
+                  compact ? 'text-[8px] line-clamp-3' : 'leading-[1.35]'
+                }`}
+                style={{
+                  color: theme.text,
+                  fontFamily: theme.displayFont,
+                  fontSize: fs(26),
+                  textWrap: 'balance',
+                }}
               />
+            </MovableRegion>
+            <MovableRegion {...regionProps('accent', 'Divider Line')} className="w-fit">
+              <div
+                className={compact ? 'my-1.5 h-[1.5px] w-5' : 'my-6 h-[3px] w-12 rounded-full'}
+                style={{ backgroundColor: palette.primary }}
+              />
+            </MovableRegion>
+            {(slide.quoteAttribution || canEdit) && (
+              <MovableRegion {...regionProps('quote-author', 'Attribution')}>
+                <InlineEditText
+                  as="div"
+                  value={slide.quoteAttribution || ''}
+                  editable={canEdit}
+                  placeholder="Click to add attribution"
+                  ariaLabel="Quote attribution"
+                  onChange={(next) => onUpdateSlide?.({ quoteAttribution: next })}
+                  className={compact ? 'text-[5.5px]' : 'font-medium'}
+                  style={{ color: theme.textMuted, fontSize: fs(13.5) }}
+                />
+              </MovableRegion>
             )}
           </MovableRegion>
         )}
@@ -2318,55 +2576,66 @@ export default function SlideCanvas({
                     borderTopColor: color,
                   }}
                 >
-                  <InlineEditText
-                    as="div"
-                    value={side?.title || `Column ${sIdx === 0 ? 'A' : 'B'}`}
-                    editable={canEdit}
-                    multiline
-                    ariaLabel={`Comparison column ${sIdx === 0 ? 'left' : 'right'} title`}
-                    onChange={(next) => {
-                      const key = sIdx === 0 ? 'comparisonLeft' : 'comparisonRight';
-                      onUpdateSlide?.({
-                        [key]: { title: next, items: side?.items || [] },
-                      } as Partial<Slide>);
-                    }}
-                    className={`font-bold ${
-                      compact ? 'text-[6.5px] mb-1 truncate' : 'mb-4 leading-snug'
-                    }`}
-                    style={{ color, fontFamily: theme.displayFont, fontSize: fs(19) }}
-                  />
+                  <MovableRegion
+                    {...regionProps(sIdx === 0 ? 'left-title' : 'right-title', sIdx === 0 ? 'Left Title' : 'Right Title')}
+                  >
+                    <InlineEditText
+                      as="div"
+                      value={side?.title || `Column ${sIdx === 0 ? 'A' : 'B'}`}
+                      editable={canEdit}
+                      multiline
+                      ariaLabel={`Comparison column ${sIdx === 0 ? 'left' : 'right'} title`}
+                      onChange={(next) => {
+                        const key = sIdx === 0 ? 'comparisonLeft' : 'comparisonRight';
+                        onUpdateSlide?.({
+                          [key]: { title: next, items: side?.items || [] },
+                        } as Partial<Slide>);
+                      }}
+                      className={`font-bold ${
+                        compact ? 'text-[6.5px] mb-1 truncate' : 'mb-4 leading-snug'
+                      }`}
+                      style={{ color, fontFamily: theme.displayFont, fontSize: fs(19) }}
+                    />
+                  </MovableRegion>
                   <ul className={compact ? 'space-y-0.5' : fitMode ? 'space-y-1.5' : 'space-y-2.5'}>
                     {(side?.items || []).slice(0, compact ? 3 : fitMode ? 12 : 5).map((item, iIdx) => (
-                      <li
+                      <MovableRegion
                         key={iIdx}
-                        className={`flex items-start ${
-                          compact ? 'gap-1 text-[5.3px]' : 'gap-2.5'
-                        }`}
-                        style={{ color: theme.text, fontSize: fs(14) }}
+                        {...regionProps(
+                          `${sIdx === 0 ? 'left' : 'right'}-item-${iIdx}`,
+                          `${sIdx === 0 ? 'Left' : 'Right'} Item ${iIdx + 1}`,
+                        )}
                       >
-                        <span
-                          className={`rounded-full shrink-0 ${
-                            compact ? 'h-1 w-1 mt-0.5' : 'h-1.5 w-1.5 mt-2'
+                        <li
+                          className={`flex items-start ${
+                            compact ? 'gap-1 text-[5.3px]' : 'gap-2.5'
                           }`}
-                          style={{ backgroundColor: color }}
-                        />
-                        <InlineEditText
-                          as="span"
-                          value={item}
-                          editable={canEdit}
-                          multiline
-                          ariaLabel={`Comparison item ${iIdx + 1}`}
-                          onChange={(next) => {
-                            const key = sIdx === 0 ? 'comparisonLeft' : 'comparisonRight';
-                            const nextItems = [...(side?.items || [])];
-                            nextItems[iIdx] = next;
-                            onUpdateSlide?.({
-                              [key]: { title: side?.title || '', items: nextItems },
-                            } as Partial<Slide>);
-                          }}
-                          className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
-                        />
-                      </li>
+                          style={{ color: theme.text, fontSize: fs(14) }}
+                        >
+                          <span
+                            className={`rounded-full shrink-0 ${
+                              compact ? 'h-1 w-1 mt-0.5' : 'h-1.5 w-1.5 mt-2'
+                            }`}
+                            style={{ backgroundColor: color }}
+                          />
+                          <InlineEditText
+                            as="span"
+                            value={item}
+                            editable={canEdit}
+                            multiline
+                            ariaLabel={`Comparison item ${iIdx + 1}`}
+                            onChange={(next) => {
+                              const key = sIdx === 0 ? 'comparisonLeft' : 'comparisonRight';
+                              const nextItems = [...(side?.items || [])];
+                              nextItems[iIdx] = next;
+                              onUpdateSlide?.({
+                                [key]: { title: side?.title || '', items: nextItems },
+                              } as Partial<Slide>);
+                            }}
+                            className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
+                          />
+                        </li>
+                      </MovableRegion>
                     ))}
                   </ul>
                 </MovableRegion>
@@ -2449,8 +2718,9 @@ export default function SlideCanvas({
               {...regionProps('header', 'Question Header')}
               className="flex items-start justify-between gap-3"
             >
-              <div className="min-w-0">
-                <div
+              <div className="min-w-0 flex-1">
+                <MovableRegion
+                  {...regionProps('kicker', 'Question Tag')}
                   className={`font-semibold tabular-nums ${
                     compact ? 'text-[5.5px] mb-0.5' : 'mb-1'
                   }`}
@@ -2469,33 +2739,37 @@ export default function SlideCanvas({
                       {slide.difficulty}
                     </>
                   )}
-                </div>
-                <InlineEditText
-                  as="h3"
-                  value={slide.title}
-                  editable={canEdit}
-                  placeholder="Question title"
-                  ariaLabel="MCQ title"
-                  onChange={(next) => onUpdateSlide?.({ title: next })}
-                  className={`font-bold ${
-                    compact
-                      ? 'text-[8.5px] truncate'
-                      : 'leading-tight break-words'
-                  }`}
-                  style={{
-                    color: theme.text,
-                    fontFamily: theme.displayFont,
-                    fontSize: fs(21),
-                  }}
-                />
+                </MovableRegion>
+                <MovableRegion {...regionProps('title', 'Question Title')}>
+                  <InlineEditText
+                    as="h3"
+                    value={slide.title}
+                    editable={canEdit}
+                    placeholder="Question title"
+                    ariaLabel="MCQ title"
+                    onChange={(next) => onUpdateSlide?.({ title: next })}
+                    className={`font-bold ${
+                      compact
+                        ? 'text-[8.5px] truncate'
+                        : 'leading-tight break-words'
+                    }`}
+                    style={{
+                      color: theme.text,
+                      fontFamily: theme.displayFont,
+                      fontSize: fs(21),
+                    }}
+                  />
+                </MovableRegion>
               </div>
               {logoDataUrl && !compact && (
-                <img
-                  src={logoDataUrl}
-                  alt={instituteName}
-                  referrerPolicy="no-referrer"
-                  className="h-9 w-9 object-contain shrink-0 opacity-90"
-                />
+                <MovableRegion {...regionProps('logo', 'Logo')} className="shrink-0">
+                  <img
+                    src={logoDataUrl}
+                    alt={instituteName}
+                    referrerPolicy="no-referrer"
+                    className="h-9 w-9 object-contain shrink-0 opacity-90"
+                  />
+                </MovableRegion>
               )}
             </MovableRegion>
 
@@ -2534,8 +2808,9 @@ export default function SlideCanvas({
                       {resolved.options.map((opt) => {
                         const isCorrect = showAnswer && slide.correctAnswer === opt.label;
                         return (
-                          <div
+                          <MovableRegion
                             key={opt.label}
+                            {...regionProps(`option-${opt.label}`, `Option ${opt.label}`)}
                             className={`rounded-xl border flex items-center transition-colors ${
                               compact ? 'px-1.5 py-0.5 gap-1' : 'px-4 py-2.5 gap-3'
                             }`}
@@ -2568,7 +2843,7 @@ export default function SlideCanvas({
                               } ${isCorrect ? 'font-semibold' : ''}`}
                               style={{ color: theme.text, fontSize: fs(14.5) }}
                             />
-                          </div>
+                          </MovableRegion>
                         );
                       })}
                     </MovableRegion>
@@ -2707,7 +2982,9 @@ export default function SlideCanvas({
               {/* Left Column — Hindi */}
               <MovableRegion
                 {...regionProps('left', 'Hindi Column')}
-                className={`flex flex-col min-w-0 min-h-0 overflow-hidden ${
+                className={`flex flex-col min-w-0 min-h-0 ${
+                  moveActive ? 'overflow-visible' : 'overflow-hidden'
+                } ${
                   compact ? 'pr-1 border-r' : 'pr-4 border-r'
                 }`}
                 style={{ borderColor: theme.surfaceBorder }}
@@ -2720,21 +2997,23 @@ export default function SlideCanvas({
                 >
                   हिन्दी
                 </div>
-                <InlineEditText
-                  as="p"
-                  value={hiStem}
-                  editable={canEdit}
-                  multiline
-                  placeholder="प्रश्न हिन्दी में…"
-                  ariaLabel="Hindi question stem"
-                  onChange={(next) => onUpdateSlide?.({ questionTextHi: next })}
-                  className={`shrink-0 whitespace-pre-line ${
-                    compact
-                      ? 'text-[5.5px] leading-tight line-clamp-2 mb-0.5'
-                      : 'leading-snug mb-2 font-medium break-words'
-                  }`}
-                  style={{ color: theme.text, fontSize: fs(stemBase) }}
-                />
+                <MovableRegion {...regionProps('question-hi', 'Hindi Question')}>
+                  <InlineEditText
+                    as="p"
+                    value={hiStem}
+                    editable={canEdit}
+                    multiline
+                    placeholder="प्रश्न हिन्दी में…"
+                    ariaLabel="Hindi question stem"
+                    onChange={(next) => onUpdateSlide?.({ questionTextHi: next })}
+                    className={`shrink-0 whitespace-pre-line ${
+                      compact
+                        ? 'text-[5.5px] leading-tight line-clamp-2 mb-0.5'
+                        : 'leading-snug mb-2 font-medium break-words'
+                    }`}
+                    style={{ color: theme.text, fontSize: fs(stemBase) }}
+                  />
+                </MovableRegion>
                 <div className={`flex flex-col ${compact ? 'gap-0.5' : 'gap-1.5'} mt-auto`}>
                   {(['A', 'B', 'C', 'D'] as const).map((lbl) => {
                     const hiOpt =
@@ -2742,8 +3021,9 @@ export default function SlideCanvas({
                       resolvedEn.options.find((o) => o.label === lbl);
                     const isCorrect = showAnswer && slide.correctAnswer === lbl;
                     return (
-                      <div
+                      <MovableRegion
                         key={`hi-${lbl}`}
+                        {...regionProps(`option-hi-${lbl}`, `Hindi Option ${lbl}`)}
                         className={`rounded-lg border flex items-center min-w-0 ${
                           compact ? 'px-1 py-0.5 gap-1' : 'px-2.5 py-1.5 gap-2'
                         }`}
@@ -2778,7 +3058,7 @@ export default function SlideCanvas({
                           } ${isCorrect ? 'font-semibold' : ''}`}
                           style={{ color: theme.text, fontSize: fs(optBase) }}
                         />
-                      </div>
+                      </MovableRegion>
                     );
                   })}
                 </div>
@@ -2787,7 +3067,9 @@ export default function SlideCanvas({
               {/* Right Column — English */}
               <MovableRegion
                 {...regionProps('right', 'English Column')}
-                className={`flex flex-col min-w-0 min-h-0 overflow-hidden ${compact ? 'pl-1' : 'pl-4'}`}
+                className={`flex flex-col min-w-0 min-h-0 ${
+                  moveActive ? 'overflow-visible' : 'overflow-hidden'
+                } ${compact ? 'pl-1' : 'pl-4'}`}
               >
                 <div
                   className={`font-semibold shrink-0 ${
@@ -2797,21 +3079,23 @@ export default function SlideCanvas({
                 >
                   English
                 </div>
-                <InlineEditText
-                  as="p"
-                  value={enStem}
-                  editable={canEdit}
-                  multiline
-                  placeholder="Question in English…"
-                  ariaLabel="English question stem"
-                  onChange={(next) => onUpdateSlide?.({ questionText: next })}
-                  className={`shrink-0 whitespace-pre-line ${
-                    compact
-                      ? 'text-[5.5px] leading-tight line-clamp-2 mb-0.5'
-                      : 'leading-snug mb-2 font-medium break-words'
-                  }`}
-                  style={{ color: theme.text, fontSize: fs(stemBase) }}
-                />
+                <MovableRegion {...regionProps('question-en', 'English Question')}>
+                  <InlineEditText
+                    as="p"
+                    value={enStem}
+                    editable={canEdit}
+                    multiline
+                    placeholder="Question in English…"
+                    ariaLabel="English question stem"
+                    onChange={(next) => onUpdateSlide?.({ questionText: next })}
+                    className={`shrink-0 whitespace-pre-line ${
+                      compact
+                        ? 'text-[5.5px] leading-tight line-clamp-2 mb-0.5'
+                        : 'leading-snug mb-2 font-medium break-words'
+                    }`}
+                    style={{ color: theme.text, fontSize: fs(stemBase) }}
+                  />
+                </MovableRegion>
                 <div className={`flex flex-col ${compact ? 'gap-0.5' : 'gap-1.5'} mt-auto`}>
                   {(['A', 'B', 'C', 'D'] as const).map((lbl) => {
                     const enOpt =
@@ -2819,8 +3103,9 @@ export default function SlideCanvas({
                       resolvedHi.optionsHi.find((o) => o.label === lbl);
                     const isCorrect = showAnswer && slide.correctAnswer === lbl;
                     return (
-                      <div
+                      <MovableRegion
                         key={`en-${lbl}`}
+                        {...regionProps(`option-en-${lbl}`, `English Option ${lbl}`)}
                         className={`rounded-lg border flex items-center min-w-0 ${
                           compact ? 'px-1 py-0.5 gap-1' : 'px-2.5 py-1.5 gap-2'
                         }`}
@@ -2855,7 +3140,7 @@ export default function SlideCanvas({
                           } ${isCorrect ? 'font-semibold' : ''}`}
                           style={{ color: theme.text, fontSize: fs(optBase) }}
                         />
-                      </div>
+                      </MovableRegion>
                     );
                   })}
                 </div>
@@ -2982,8 +3267,9 @@ export default function SlideCanvas({
                 className="flex items-start justify-between gap-3 shrink-0"
               >
                 <div className="min-w-0 flex-1 space-y-1">
-                  <div
-                    className={`font-bold tabular-nums ${
+                  <MovableRegion
+                    {...regionProps('kicker', 'Question Tag')}
+                    className={`font-bold tabular-nums w-fit ${
                       compact ? 'text-[5px]' : 'tracking-wide'
                     }`}
                     style={{ color: theme.slideAccent, fontSize: fs(compactGap ? 11 : 12) }}
@@ -2996,49 +3282,55 @@ export default function SlideCanvas({
                         {slide.difficulty}
                       </>
                     )}
-                  </div>
+                  </MovableRegion>
                   {/* First block: Hindi question (or English fallback if Hindi missing) */}
-                  <InlineEditText
-                    as="h3"
-                    value={hiStem || enStem || slide.title}
-                    editable={canEdit}
-                    multiline
-                    placeholder="Click to add question (Hindi)"
-                    ariaLabel="Question stem in Hindi"
-                    onChange={(next) =>
-                      hiStem
-                        ? onUpdateSlide?.({ questionTextHi: next })
-                        : onUpdateSlide?.({ questionText: next })
-                    }
-                    className={`font-bold whitespace-pre-line break-words ${
-                      compact ? 'text-[5.8px] leading-tight line-clamp-2' : 'leading-[1.28]'
-                    }`}
-                    style={{ color: theme.text, fontFamily: theme.displayFont, fontSize: fs(hiBase) }}
-                  />
-                  {/* Second block: English question directly below Hindi */}
-                  {showBothStems && (
+                  <MovableRegion {...regionProps('question-hi', 'Hindi Question')}>
                     <InlineEditText
-                      as="p"
-                      value={enStem}
+                      as="h3"
+                      value={hiStem || enStem || slide.title}
                       editable={canEdit}
                       multiline
-                      placeholder="Click to add English translation"
-                      ariaLabel="Question stem in English"
-                      onChange={(next) => onUpdateSlide?.({ questionText: next })}
-                      className={`font-semibold whitespace-pre-line break-words ${
-                        compact ? 'text-[5px] leading-tight line-clamp-1 opacity-85' : 'leading-[1.26] opacity-90'
+                      placeholder="Click to add question (Hindi)"
+                      ariaLabel="Question stem in Hindi"
+                      onChange={(next) =>
+                        hiStem
+                          ? onUpdateSlide?.({ questionTextHi: next })
+                          : onUpdateSlide?.({ questionText: next })
+                      }
+                      className={`font-bold whitespace-pre-line break-words ${
+                        compact ? 'text-[5.8px] leading-tight line-clamp-2' : 'leading-[1.28]'
                       }`}
-                      style={{ color: theme.text, fontFamily: theme.bodyFont, fontSize: fs(enBase) }}
+                      style={{ color: theme.text, fontFamily: theme.displayFont, fontSize: fs(hiBase) }}
                     />
+                  </MovableRegion>
+                  {/* Second block: English question directly below Hindi */}
+                  {showBothStems && (
+                    <MovableRegion {...regionProps('question-en', 'English Question')}>
+                      <InlineEditText
+                        as="p"
+                        value={enStem}
+                        editable={canEdit}
+                        multiline
+                        placeholder="Click to add English translation"
+                        ariaLabel="Question stem in English"
+                        onChange={(next) => onUpdateSlide?.({ questionText: next })}
+                        className={`font-semibold whitespace-pre-line break-words ${
+                          compact ? 'text-[5px] leading-tight line-clamp-1 opacity-85' : 'leading-[1.26] opacity-90'
+                        }`}
+                        style={{ color: theme.text, fontFamily: theme.bodyFont, fontSize: fs(enBase) }}
+                      />
+                    </MovableRegion>
                   )}
                 </div>
                 {logoDataUrl && !compact && (
-                  <img
-                    src={logoDataUrl}
-                    alt={instituteName}
-                    referrerPolicy="no-referrer"
-                    className="h-8 w-8 object-contain shrink-0 opacity-90"
-                  />
+                  <MovableRegion {...regionProps('logo', 'Logo')} className="shrink-0">
+                    <img
+                      src={logoDataUrl}
+                      alt={instituteName}
+                      referrerPolicy="no-referrer"
+                      className="h-8 w-8 object-contain shrink-0 opacity-90"
+                    />
+                  </MovableRegion>
                 )}
               </MovableRegion>
 
@@ -3105,17 +3397,9 @@ export default function SlideCanvas({
                     }
 
                     return (
-                      <div
+                      <MovableRegion
                         key={`stk-${lbl}`}
-                        onClick={
-                          canEdit
-                            ? (e) => {
-                                e.stopPropagation();
-                                setEditingStackedOpt(lbl);
-                              }
-                            : undefined
-                        }
-                        title={canEdit ? 'Click to edit Hindi / English option' : undefined}
+                        {...regionProps(`option-${lbl}`, `Option (${lbl})`)}
                         className={`flex items-baseline min-w-0 rounded-md transition-colors ${
                           compact ? 'px-1 py-0.5 gap-1' : compactGap ? 'px-2 py-0.5 gap-2' : 'px-2.5 py-1 gap-2'
                         } ${
@@ -3130,29 +3414,42 @@ export default function SlideCanvas({
                             : '1px solid transparent',
                         }}
                       >
-                        <span
-                          className={`font-bold shrink-0 ${compact ? 'text-[4.8px]' : ''}`}
-                          style={{
-                            color: isCorrect ? theme.slideAccent : theme.text,
-                            fontSize: fs(optBase),
-                          }}
+                        <div
+                          onClick={
+                            canEdit
+                              ? (e) => {
+                                  e.stopPropagation();
+                                  setEditingStackedOpt(lbl);
+                                }
+                              : undefined
+                          }
+                          title={canEdit ? 'Click to edit Hindi / English option' : undefined}
+                          className="flex items-baseline gap-2 min-w-0 w-full"
                         >
-                          ({lbl})
-                        </span>
-                        <span
-                          className={`min-w-0 ${
-                            compact
-                              ? 'text-[4.8px] truncate'
-                              : 'leading-snug break-words'
-                          } ${isCorrect ? 'font-semibold' : 'font-normal'}`}
-                          style={{
-                            color: isCorrect && theme.calloutIsDark ? theme.calloutText : theme.text,
-                            fontSize: fs(optBase),
-                          }}
-                        >
-                          {optText || `Click to add option ${lbl}`}
-                        </span>
-                      </div>
+                          <span
+                            className={`font-bold shrink-0 ${compact ? 'text-[4.8px]' : ''}`}
+                            style={{
+                              color: isCorrect ? theme.slideAccent : theme.text,
+                              fontSize: fs(optBase),
+                            }}
+                          >
+                            ({lbl})
+                          </span>
+                          <span
+                            className={`min-w-0 ${
+                              compact
+                                ? 'text-[4.8px] truncate'
+                                : 'leading-snug break-words'
+                            } ${isCorrect ? 'font-semibold' : 'font-normal'}`}
+                            style={{
+                              color: isCorrect && theme.calloutIsDark ? theme.calloutText : theme.text,
+                              fontSize: fs(optBase),
+                            }}
+                          >
+                            {optText || `Click to add option ${lbl}`}
+                          </span>
+                        </div>
+                      </MovableRegion>
                     );
                   })}
                 </MovableRegion>
@@ -3274,8 +3571,9 @@ export default function SlideCanvas({
               <MovableRegion {...regionProps('bullets', 'Key Notes')}>
                 <ul className={compact ? 'space-y-0.5' : fitMode ? 'space-y-1.5' : 'space-y-2.5'}>
                   {slide.bullets.slice(0, compact ? 3 : fitMode ? 12 : 5).map((b, i) => (
-                    <li
+                    <MovableRegion
                       key={i}
+                      {...regionProps(`bullet-${i}`, `Bullet ${i + 1}`)}
                       className={`flex items-start ${
                         compact ? 'gap-1 text-[5.8px]' : 'gap-3'
                       }`}
@@ -3300,7 +3598,7 @@ export default function SlideCanvas({
                         }}
                         className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
                       />
-                    </li>
+                    </MovableRegion>
                   ))}
                 </ul>
               </MovableRegion>
@@ -3335,8 +3633,9 @@ export default function SlideCanvas({
               className={compact ? 'space-y-1 my-1' : fitMode ? 'space-y-1.5 my-2' : 'space-y-2.5 my-3'}
             >
               {(slide.steps || []).slice(0, compact ? 3 : fitMode ? 8 : 4).map((st, idx) => (
-                <div
+                <MovableRegion
                   key={idx}
+                  {...regionProps(`step-${idx}`, `Step ${idx + 1}`)}
                   className={`rounded-xl border flex items-center justify-between gap-4 ${
                     compact ? 'px-1.5 py-0.5' : 'px-4 py-2.5'
                   }`}
@@ -3393,7 +3692,7 @@ export default function SlideCanvas({
                       <MathBlock latex={st.formula} displayMode={false} />
                     </div>
                   )}
-                </div>
+                </MovableRegion>
               ))}
             </MovableRegion>
 
@@ -3448,8 +3747,9 @@ export default function SlideCanvas({
             >
               <ul className={compact ? 'space-y-1' : fitMode ? 'space-y-1.5' : 'space-y-3.5'}>
                 {(slide.bullets || []).slice(0, compact ? 4 : fitMode ? 16 : 7).map((b, i) => (
-                  <li
+                  <MovableRegion
                     key={i}
+                    {...regionProps(`bullet-${i}`, `Bullet ${i + 1}`)}
                     className={`flex items-start ${compact ? 'gap-1 text-[5.8px]' : 'gap-3.5'}`}
                     style={{ color: theme.text, fontSize: fs(16.5) }}
                   >
@@ -3471,7 +3771,7 @@ export default function SlideCanvas({
                       }}
                       className={compact ? 'truncate' : 'leading-snug flex-1 min-w-0'}
                     />
-                  </li>
+                  </MovableRegion>
                 ))}
               </ul>
             </MovableRegion>
@@ -3501,9 +3801,26 @@ export default function SlideCanvas({
         )}
       </div>
 
+      {/* Floating Draggable / Resizable Image Overlays (supported on ANY slide) */}
+      <SlideImageOverlaysLayer
+        overlays={slide.imageOverlays}
+        editable={Boolean(editable && !compact)}
+        compact={compact}
+        selectedOverlayId={selectedOverlayId}
+        onSelectOverlay={onSelectOverlay}
+        onChangeOverlays={
+          onUpdateSlide ? (next) => onUpdateSlide({ imageOverlays: next }) : undefined
+        }
+        onConvertToLabeledMap={onConvertOverlayToMap}
+      />
+
+      {/* visual-html-editor Style Active Element Selection Frame & Floating Toolbar */}
+      <VisualSelectionOverlay slideKey={`${slide.id}-${slideNumber}`} />
+
       {/* Footer — quiet and consistent; omitted on Tribal Heritage cover/closing */}
       {!hideFooterOnBookend && (
-        <div
+        <MovableRegion
+          {...regionProps('footer', 'Footer Bar')}
           className={`relative z-10 flex items-center justify-between shrink-0 ${
             compact ? 'px-3 py-1 text-[5px]' : 'px-[5.5%] py-2.5 text-[11px]'
           }`}
@@ -3529,7 +3846,7 @@ export default function SlideCanvas({
           <span className="tabular-nums shrink-0 font-mono">
             {slideNumber} / {totalSlides}
           </span>
-        </div>
+        </MovableRegion>
       )}
     </div>
   );

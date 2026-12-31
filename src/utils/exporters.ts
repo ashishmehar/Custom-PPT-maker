@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import PptxGenJS from 'pptxgenjs';
 import { GeneratedDeck, Slide } from '../types/deck';
+import { enhanceImageDataUrl } from './imageEnhance';
 import {
   getResolvedMcq,
   getResolvedMcqHi,
@@ -9,6 +10,97 @@ import {
   normalizeFontScale,
 } from './mcqHelpers';
 import { ResolvedSlideTheme, resolveSlideTheme } from './themeTokens';
+
+async function preEnhanceSlides(slides: Slide[]): Promise<Slide[]> {
+  return Promise.all(
+    slides.map(async (slide) => {
+      let nextImage = slide.imageDataUrl;
+      if (
+        slide.layout === 'labeled-diagram' &&
+        slide.imageDataUrl &&
+        slide.diagramData?.imageFilter &&
+        slide.diagramData.imageFilter !== 'original' &&
+        slide.diagramData.backgroundMode !== 'vector'
+      ) {
+        nextImage = await enhanceImageDataUrl(slide.imageDataUrl, slide.diagramData.imageFilter);
+      }
+      let nextOverlays = slide.imageOverlays;
+      if (slide.imageOverlays && slide.imageOverlays.length > 0) {
+        nextOverlays = await Promise.all(
+          slide.imageOverlays.map(async (ov) => {
+            if (!ov.filter || ov.filter === 'original') return ov;
+            const enhanced = await enhanceImageDataUrl(ov.dataUrl, ov.filter);
+            return { ...ov, dataUrl: enhanced };
+          }),
+        );
+      }
+      if (nextImage === slide.imageDataUrl && nextOverlays === slide.imageOverlays) {
+        return slide;
+      }
+      return { ...slide, imageDataUrl: nextImage, imageOverlays: nextOverlays };
+    }),
+  );
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function drawContainedImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  fit: 'contain' | 'cover' = 'contain',
+): void {
+  const natW = img.naturalWidth || w;
+  const natH = img.naturalHeight || h;
+  const imgAspect = natW / Math.max(1, natH);
+  const boxAspect = w / Math.max(1, h);
+  if (fit === 'cover') {
+    let sx = 0;
+    let sy = 0;
+    let sw = natW;
+    let sh = natH;
+    if (imgAspect > boxAspect) {
+      sw = natH * boxAspect;
+      sx = (natW - sw) / 2;
+    } else {
+      sh = natW / boxAspect;
+      sy = (natH - sh) / 2;
+    }
+    ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  } else {
+    let dw = w;
+    let dh = h;
+    if (imgAspect > boxAspect) {
+      dh = w / imgAspect;
+    } else {
+      dw = h * imgAspect;
+    }
+    ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+  }
+}
 
 function cleanHex(hex: string): string {
   return hex.replace('#', '').toUpperCase().slice(0, 6);
@@ -236,7 +328,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
   };
   activePptxFontScale = normalizeFontScale(deck.brandKit.fontScale);
 
-  const exportSlides = prepareSlidesForExport(deck.slides, showAnswers);
+  const exportSlides = await preEnhanceSlides(prepareSlidesForExport(deck.slides, showAnswers));
   const border = cleanHex(palette.surfaceBorder);
   const total = exportSlides.length;
   const marginX = 0.73; // ~5.5% of 13.333 in
@@ -301,66 +393,75 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
     kickerText: string,
     titleText: string,
     showRule = false,
+    offsets?: Slide['elementOffsets'],
   ) => {
     const primary = cleanHex(theme.slideAccent);
     const text = cleanHex(theme.text);
     if (logoDataUrl) {
-      try {
-        s.addImage({
-          data: logoDataUrl,
-          x: 12.05,
-          y: 0.42,
-          w: 0.55,
-          h: 0.55,
-          sizing: { type: 'contain', w: 0.55, h: 0.55 },
-        });
-      } catch {
-        // Ignore invalid logo
-      }
+      withPptxOffset(s, offsets, 'logo', () => {
+        try {
+          s.addImage({
+            data: logoDataUrl,
+            x: 12.05,
+            y: 0.42,
+            w: 0.55,
+            h: 0.55,
+            sizing: { type: 'contain', w: 0.55, h: 0.55 },
+          });
+        } catch {
+          // Ignore invalid logo
+        }
+      });
     }
     const hasKicker = Boolean(kickerText && kickerText.trim());
     if (hasKicker) {
-      s.addText(kickerText, {
-        objectName: 'KickerLabel',
-        x: marginX,
-        y: 0.44,
-        w: contentW - 0.8,
-        h: 0.3,
-        fontFace: bodyFont,
-        fontSize: 11.5,
-        bold: true,
-        color: primary,
-        wrap: true,
-        fit: 'shrink',
+      withPptxOffset(s, offsets, 'kicker', () => {
+        s.addText(kickerText, {
+          objectName: 'KickerLabel',
+          x: marginX,
+          y: 0.44,
+          w: contentW - 0.8,
+          h: 0.3,
+          fontFace: bodyFont,
+          fontSize: 11.5,
+          bold: true,
+          color: primary,
+          wrap: true,
+          fit: 'shrink',
+        });
       });
     }
-    s.addText(titleText, {
-      objectName: 'SlideTitle',
-      placeholder: 'title',
-      x: marginX,
-      y: hasKicker ? 0.74 : 0.48,
-      w: contentW - 0.75,
-      h: 0.68,
-      fontFace: displayFont,
-      fontSize: pptxFontSizeForLength(titleText.length, 28, 18, [
-        [45, 24],
-        [75, 20],
-      ]),
-      bold: true,
-      color: text,
-      wrap: true,
-      fit: 'shrink',
-      valign: 'top',
+    withPptxOffset(s, offsets, 'title', () => {
+      s.addText(titleText, {
+        objectName: 'SlideTitle',
+        placeholder: 'title',
+        x: marginX,
+        y: hasKicker ? 0.74 : 0.48,
+        w: contentW - 0.75,
+        h: 0.68,
+        fontFace: displayFont,
+        fontSize: pptxFontSizeForLength(titleText.length, 28, 18, [
+          [45, 24],
+          [75, 20],
+        ]),
+        bold: true,
+        color: text,
+        wrap: true,
+        fit: 'shrink',
+        valign: 'top',
+      });
     });
     if (showRule) {
-      s.addShape('rect', {
-        objectName: 'HeaderAccentRule',
-        x: marginX,
-        y: hasKicker ? 1.44 : 1.18,
-        w: 0.75,
-        h: 0.045,
-        fill: { color: primary },
-        line: { type: 'none' },
+      withPptxOffset(s, offsets, 'accent', () => {
+        s.addShape('rect', {
+          objectName: 'HeaderAccentRule',
+          x: marginX,
+          y: hasKicker ? 1.44 : 1.18,
+          w: 0.75,
+          h: 0.045,
+          fill: { color: primary },
+          line: { type: 'none' },
+        });
       });
     }
   };
@@ -430,6 +531,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
     if (slide.layout === 'title') {
       withPptxOffset(s, offsets, 'hero', () => {
       if (logoDataUrl) {
+        withPptxOffset(s, offsets, 'logo', () => {
         try {
           s.addImage({
             data: logoDataUrl,
@@ -442,10 +544,12 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         } catch {
           // Skip invalid logo
         }
+        });
       }
       const titleKicker =
         slide.kicker || [instituteName, classLabel].filter(Boolean).join('  ·  ');
       if (titleKicker) {
+        withPptxOffset(s, offsets, 'kicker', () => {
         s.addText(titleKicker, {
           objectName: 'CoverKicker',
           x: logoDataUrl ? marginX + 1.15 : marginX,
@@ -459,7 +563,9 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
       }
+      withPptxOffset(s, offsets, 'title', () => {
       s.addText(slide.title, {
         objectName: 'CoverTitle',
         placeholder: 'title',
@@ -478,8 +584,10 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         wrap: true,
         fit: 'shrink',
       });
+      });
       if (slide.subtitle) {
-        s.addText(slide.subtitle, {
+        withPptxOffset(s, offsets, 'subtitle', () => {
+        s.addText(slide.subtitle!, {
           x: marginX,
           y: 4.35,
           w: 9.6,
@@ -490,7 +598,9 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
       }
+      withPptxOffset(s, offsets, 'accent', () => {
       s.addShape('rect', {
         x: marginX,
         y: 5.5,
@@ -499,8 +609,10 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         fill: { color: primary },
         line: { type: 'none' },
       });
+      });
       const titleMeta = [deck.subject, instructorName].filter(Boolean).join('   ·   ');
       if (titleMeta) {
+        withPptxOffset(s, offsets, 'meta', () => {
         s.addText(titleMeta, {
           x: marginX,
           y: 5.75,
@@ -511,11 +623,13 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           color: muted,
           fit: 'shrink',
         });
+        });
       }
       });
     } else if (slide.layout === 'section') {
       withPptxOffset(s, offsets, 'hero', () => {
       if (theme.isBookend) {
+        withPptxOffset(s, offsets, 'accent', () => {
         s.addShape('rect', {
           x: 6.2,
           y: 2.1,
@@ -524,7 +638,9 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           fill: { color: primary },
           line: { type: 'none' },
         });
+        });
       }
+      withPptxOffset(s, offsets, 'kicker', () => {
       s.addText(slide.kicker || 'Section', {
         x: 1.0,
         y: 2.4,
@@ -536,6 +652,8 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         color: primary,
         align: 'center',
       });
+      });
+      withPptxOffset(s, offsets, 'title', () => {
       s.addText(slide.title, {
         x: 1.0,
         y: 2.95,
@@ -552,8 +670,10 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         wrap: true,
         fit: 'shrink',
       });
+      });
       if (slide.subtitle) {
-        s.addText(slide.subtitle, {
+        withPptxOffset(s, offsets, 'subtitle', () => {
+        s.addText(slide.subtitle!, {
           x: 1.6,
           y: 4.45,
           w: 10.1,
@@ -565,10 +685,12 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
       }
       });
     } else if (slide.layout === 'closing') {
       withPptxOffset(s, offsets, 'hero', () => {
+      withPptxOffset(s, offsets, 'accent', () => {
       s.addShape('rect', {
         x: 6.2,
         y: 2.65,
@@ -577,6 +699,8 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         fill: { color: primary },
         line: { type: 'none' },
       });
+      });
+      withPptxOffset(s, offsets, 'title', () => {
       s.addText(slide.title, {
         x: 1.0,
         y: 3.0,
@@ -590,8 +714,10 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         wrap: true,
         fit: 'shrink',
       });
+      });
       if (slide.subtitle) {
-        s.addText(slide.subtitle, {
+        withPptxOffset(s, offsets, 'subtitle', () => {
+        s.addText(slide.subtitle!, {
           x: 1.6,
           y: 4.3,
           w: 10.1,
@@ -603,11 +729,12 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
       }
       });
     } else if (slide.layout === 'two-column') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule, offsets),
       );
       const isDarkLeft = !slide.leftPanel?.variant || slide.leftPanel.variant === 'dark';
       const leftFill = isDarkLeft ? calloutBg : slide.leftPanel?.variant === 'soft' ? surfaceSoft : surface;
@@ -624,7 +751,8 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         line: isDarkLeft ? { type: 'none' } : { color: border, width: 0.75 },
       });
       if (slide.leftPanel?.eyebrow) {
-        s.addText(slide.leftPanel.eyebrow, {
+        withPptxOffset(s, offsets, 'left-eyebrow', () => {
+        s.addText(slide.leftPanel!.eyebrow!, {
           x: marginX + 0.38,
           y: 2.3,
           w: 4.2,
@@ -634,7 +762,9 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           bold: true,
           color: primary,
         });
+        });
       }
+      withPptxOffset(s, offsets, 'left-title', () => {
       s.addText(slide.leftPanel?.title || '', {
         x: marginX + 0.38,
         y: 2.75,
@@ -647,8 +777,10 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         wrap: true,
         fit: 'shrink',
       });
+      });
       if (slide.leftPanel?.body) {
-        s.addText(slide.leftPanel.body, {
+        withPptxOffset(s, offsets, 'left-body', () => {
+        s.addText(slide.leftPanel!.body!, {
           x: marginX + 0.38,
           y: 3.95,
           w: 4.2,
@@ -659,6 +791,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
       }
       });
 
@@ -667,7 +800,8 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       let curY = 2.05;
       withPptxOffset(s, offsets, 'right', () => {
       if (slide.rightHeading) {
-        s.addText(slide.rightHeading, {
+        withPptxOffset(s, offsets, 'right-heading', () => {
+        s.addText(slide.rightHeading!, {
           x: rightX,
           y: curY,
           w: rightW,
@@ -678,10 +812,12 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           color: primary,
           fit: 'shrink',
         });
+        });
         curY += 0.56;
       }
       if (slide.rightBody) {
-        s.addText(slide.rightBody, {
+        withPptxOffset(s, offsets, 'right-body', () => {
+        s.addText(slide.rightBody!, {
           x: rightX,
           y: curY,
           w: rightW,
@@ -692,35 +828,61 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
         curY += 1.3;
       }
       if (slide.bullets && slide.bullets.length > 0) {
-        s.addText(
-          slide.bullets.slice(0, fitMode ? 12 : 5).map((b) => ({
-            text: `${latexToReadable(b)}\n`,
-            options: { bullet: true, color: text, fontSize: fitMode ? 13 : 15, breakLine: true },
-          })),
-          {
-            x: rightX,
-            y: curY,
-            w: rightW,
-            h: 6.3 - curY,
-            fontFace: bodyFont,
-            lineSpacingMultiple: 1.35,
-            wrap: true,
-            fit: 'shrink',
-          },
-        );
+        const bullets = slide.bullets.slice(0, fitMode ? 12 : 5);
+        const hasBulletOffset = bullets.some((_, bi) => Boolean(offsets?.[`bullet-${bi}`]));
+        withPptxOffset(s, offsets, 'bullets', () => {
+        if (hasBulletOffset) {
+          const bH = Math.max(0.32, (6.3 - curY) / bullets.length);
+          bullets.forEach((b, bi) => {
+            withPptxOffset(s, offsets, `bullet-${bi}`, () => {
+              s.addText(
+                [{ text: latexToReadable(b), options: { bullet: true, color: text, fontSize: fitMode ? 13 : 15 } }],
+                {
+                  x: rightX,
+                  y: curY + bi * bH,
+                  w: rightW,
+                  h: bH,
+                  fontFace: bodyFont,
+                  wrap: true,
+                  fit: 'shrink',
+                },
+              );
+            });
+          });
+        } else {
+          s.addText(
+            bullets.map((b) => ({
+              text: `${latexToReadable(b)}\n`,
+              options: { bullet: true, color: text, fontSize: fitMode ? 13 : 15, breakLine: true },
+            })),
+            {
+              x: rightX,
+              y: curY,
+              w: rightW,
+              h: 6.3 - curY,
+              fontFace: bodyFont,
+              lineSpacingMultiple: 1.35,
+              wrap: true,
+              fit: 'shrink',
+            },
+          );
+        }
+        });
       }
       });
     } else if (slide.layout === 'card-grid-3') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule, offsets),
       );
       const gap = 0.3;
       const cardW = (contentW - gap * 2) / 3;
       withPptxOffset(s, offsets, 'cards', () => {
       (slide.cards || []).slice(0, 3).forEach((card, i) => {
+        withPptxOffset(s, offsets, `card-${i}`, () => {
         const cx = marginX + i * (cardW + gap);
         const cardAccent = card.accent === 'secondary' ? brandSecondary : brandPrimary;
         s.addShape('roundRect', {
@@ -765,11 +927,12 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
       });
       });
     } else if (slide.layout === 'card-grid-4') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule, offsets),
       );
       const gapX = 0.32;
       const gapY = 0.3;
@@ -777,6 +940,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       const cardH = 1.95;
       withPptxOffset(s, offsets, 'cards', () => {
       (slide.cards || []).slice(0, 4).forEach((card, i) => {
+        withPptxOffset(s, offsets, `card-${i}`, () => {
         const col = i % 2;
         const row = Math.floor(i / 2);
         const cx = marginX + col * (cardW + gapX);
@@ -834,11 +998,12 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
       });
       });
     } else if (slide.layout === 'table') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule, offsets),
       );
       const hdrFill = slide.tableHeaderTone === 'primary' ? brandPrimary : brandSecondary;
       const headers = slide.tableHeaders || ['Column 1', 'Column 2', 'Column 3'];
@@ -906,9 +1071,11 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         rowH: fitMode && rows.length > 7 ? Math.max(0.28, Math.min(0.55, 4.1 / (rows.length + 1))) : 0.62,
         autoPage: false,
       });
+      });
 
       if (slide.tableNote) {
-        s.addText(slide.tableNote, {
+        withPptxOffset(s, offsets, 'table-note', () => {
+        s.addText(slide.tableNote!, {
           x: marginX,
           y: 5.95,
           w: contentW,
@@ -918,11 +1085,11 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           bold: true,
           color: brandPrimary,
         });
+        });
       }
-      });
     } else if (slide.layout === 'chart') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || 'Data Visual', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || 'Data Visual', slide.title, slide.showAccentRule, offsets),
       );
       const ch = slide.chartData;
       if (ch && ch.series.length > 0) {
@@ -961,8 +1128,10 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
             catGridLine: { style: 'none' },
           },
         );
+        });
         if (ch.sourceNote) {
-          s.addText(ch.sourceNote, {
+          withPptxOffset(s, offsets, 'chart-note', () => {
+          s.addText(ch.sourceNote!, {
             x: marginX,
             y: 6.2,
             w: contentW,
@@ -971,12 +1140,12 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
             fontSize: 11,
             color: muted,
           });
+          });
         }
-        });
       }
     } else if (slide.layout === 'timeline') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || 'Timeline', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || 'Timeline', slide.title, slide.showAccentRule, offsets),
       );
       const items = (slide.timelineItems || []).slice(0, fitMode ? 8 : 5);
       if (items.length > 0) {
@@ -992,6 +1161,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         const gap = 0.28;
         const cardW = (contentW - gap * (items.length - 1)) / items.length;
         items.forEach((item, idx) => {
+          withPptxOffset(s, offsets, `timeline-${idx}`, () => {
           const cx = marginX + idx * (cardW + gap);
           const col = idx % 2 === 0 ? brandPrimary : brandSecondary;
           s.addShape('ellipse', {
@@ -1061,6 +1231,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
               fit: 'shrink',
             });
           }
+          });
         });
         });
       }
@@ -1090,7 +1261,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       }
     } else if (slide.layout === 'kpi-grid') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || 'Key Figures', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || 'Key Figures', slide.title, slide.showAccentRule, offsets),
       );
       const stats = (slide.stats || []).slice(0, fitMode ? 6 : 4);
       if (stats.length > 0) {
@@ -1098,6 +1269,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         const gap = 0.34;
         const cardW = (contentW - gap * (stats.length - 1)) / stats.length;
         stats.forEach((st, idx) => {
+          withPptxOffset(s, offsets, `kpi-${idx}`, () => {
           const cx = marginX + idx * (cardW + gap);
           const col = idx % 2 === 0 ? brandPrimary : brandSecondary;
           s.addShape('roundRect', {
@@ -1153,6 +1325,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
               fit: 'shrink',
             });
           }
+          });
         });
         });
       }
@@ -1182,7 +1355,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       }
     } else if (slide.layout === 'process-flow') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || 'Process Flow', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || 'Process Flow', slide.title, slide.showAccentRule, offsets),
       );
       const steps = (slide.flowSteps || []).slice(0, fitMode ? 7 : 5);
       if (steps.length > 0) {
@@ -1192,6 +1365,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         steps.forEach((st, idx) => {
           const cx = marginX + idx * (cardW + arrowW);
           const col = idx % 2 === 0 ? brandPrimary : brandSecondary;
+          withPptxOffset(s, offsets, `flow-${idx}`, () => {
           s.addShape('roundRect', {
             x: cx,
             y: 2.15,
@@ -1248,6 +1422,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
               fit: 'shrink',
             });
           }
+          });
           if (idx < steps.length - 1) {
             s.addShape('line', {
               objectName: `FlowConnector_${idx + 1}`,
@@ -1285,6 +1460,233 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         });
         });
       }
+    } else if (slide.layout === 'labeled-diagram') {
+      withPptxOffset(s, offsets, 'header', () =>
+        addStdHeader(
+          s,
+          theme,
+          slide.kicker || 'Labeled Map / Diagram',
+          slide.title || 'Labeled Map / Diagram',
+          slide.showAccentRule,
+          offsets,
+        ),
+      );
+      const diag = slide.diagramData || {
+        backgroundMode: slide.imageDataUrl ? 'hybrid' : 'vector',
+        showLabels: true,
+        showPinNumbers: true,
+        showLeaderLines: true,
+        showLegend: false,
+        pins: [],
+        arrows: [],
+        legend: [],
+      };
+      const showLabels = diag.showLabels !== false;
+      const showNums = diag.showPinNumbers !== false;
+      const showLeaders = diag.showLeaderLines !== false;
+      const legend = diag.legend || [];
+      const showLegend = diag.showLegend !== false && legend.length > 0;
+      const stageX = marginX;
+      const stageY = 1.62;
+      const stageW = contentW;
+      const stageH = showLegend ? 4.62 : 5.08;
+
+      const toX = (pct: number) => stageX + (pct / 100) * stageW;
+      const toY = (pct: number) => stageY + (pct / 100) * stageH;
+
+      withPptxOffset(s, offsets, 'diagram', () => {
+        s.addShape('roundRect', {
+          x: stageX,
+          y: stageY,
+          w: stageW,
+          h: stageH,
+          rectRadius: 0.1,
+          fill: { color: diag.backgroundMode === 'vector' || !slide.imageDataUrl ? cleanHex(theme.surface) : 'FFFFFF' },
+          line: { color: border, width: 1 },
+        });
+
+        if (slide.imageDataUrl && diag.backgroundMode !== 'vector') {
+          const padX = showLabels && diag.backgroundMode === 'hybrid' ? stageW * 0.16 : 0.08;
+          const padY = 0.08;
+          try {
+            s.addImage({
+              data: slide.imageDataUrl,
+              x: stageX + padX,
+              y: stageY + padY,
+              w: stageW - padX * 2,
+              h: stageH - padY * 2,
+              sizing: { type: 'contain', w: stageW - padX * 2, h: stageH - padY * 2 },
+            });
+          } catch {
+            // Skip broken image gracefully
+          }
+        }
+
+        // Directional arrows
+        (diag.arrows || []).forEach((arrow) => {
+          const x1 = toX(arrow.fromX);
+          const y1 = toY(arrow.fromY);
+          const x2 = toX(arrow.toX);
+          const y2 = toY(arrow.toY);
+          const col = cleanHex(arrow.color || theme.slideAccent || 'DC2626');
+          s.addShape('line', {
+            x: Math.min(x1, x2),
+            y: Math.min(y1, y2),
+            w: Math.max(0.02, Math.abs(x2 - x1)),
+            h: Math.max(0.02, Math.abs(y2 - y1)),
+            flipH: x2 < x1,
+            flipV: y2 < y1,
+            line: {
+              color: col,
+              width: 2,
+              dashType: arrow.dashed ? 'dash' : 'solid',
+              endArrowType: 'triangle',
+            },
+          });
+          if (arrow.label) {
+            s.addText(arrow.label, {
+              x: (x1 + x2) / 2 - 0.7,
+              y: (y1 + y2) / 2 - 0.24,
+              w: 1.4,
+              h: 0.24,
+              fontFace: bodyFont,
+              fontSize: 8.5,
+              bold: true,
+              color: col,
+              align: 'center',
+              fill: { color: 'FFFFFF' },
+            });
+          }
+        });
+
+        const pins = diag.pins || [];
+        // Leader lines
+        if (showLabels && showLeaders) {
+          pins.forEach((pin) => {
+            if (pin.showLeader === false) return;
+            const px = toX(pin.x);
+            const py = toY(pin.y);
+            const lxPct = typeof pin.labelX === 'number' ? pin.labelX : pin.x < 50 ? 13 : 87;
+            const lyPct = typeof pin.labelY === 'number' ? pin.labelY : pin.y;
+            const lx = toX(lxPct);
+            const ly = toY(lyPct);
+            const col = cleanHex(pin.color || theme.slideAccent || '2563EB');
+            s.addShape('line', {
+              x: Math.min(px, lx),
+              y: Math.min(py, ly),
+              w: Math.max(0.02, Math.abs(lx - px)),
+              h: Math.max(0.02, Math.abs(ly - py)),
+              flipH: lx < px,
+              flipV: ly < py,
+              line: { color: col, width: 1.1, dashType: 'dash' },
+            });
+          });
+        }
+
+        // Numbered Pins
+        pins.forEach((pin) => {
+          const px = toX(pin.x);
+          const py = toY(pin.y);
+          const r = 0.14;
+          const col = cleanHex(pin.color || theme.slideAccent || 'DC2626');
+          s.addShape('ellipse', {
+            x: px - r,
+            y: py - r,
+            w: r * 2,
+            h: r * 2,
+            fill: { color: col },
+            line: { color: 'FFFFFF', width: 1.5 },
+          });
+          if (showNums) {
+            s.addText(String(pin.number), {
+              x: px - r,
+              y: py - r,
+              w: r * 2,
+              h: r * 2,
+              fontFace: bodyFont,
+              fontSize: 8,
+              bold: true,
+              color: 'FFFFFF',
+              align: 'center',
+              valign: 'middle',
+              margin: 0,
+            });
+          }
+        });
+
+        // Editable Callout Label Boxes
+        if (showLabels) {
+          pins.forEach((pin) => {
+            const lxPct = typeof pin.labelX === 'number' ? pin.labelX : pin.x < 50 ? 13 : 87;
+            const lyPct = typeof pin.labelY === 'number' ? pin.labelY : pin.y;
+            const cw = 2.05;
+            const ch = pin.detail ? 0.56 : 0.36;
+            const cx = Math.max(stageX + 0.08, Math.min(stageX + stageW - cw - 0.08, toX(lxPct) - cw / 2));
+            const cy = Math.max(stageY + 0.08, Math.min(stageY + stageH - ch - 0.08, toY(lyPct) - ch / 2));
+            const col = cleanHex(pin.color || theme.slideAccent || '2563EB');
+            s.addShape('roundRect', {
+              x: cx,
+              y: cy,
+              w: cw,
+              h: ch,
+              rectRadius: 0.06,
+              fill: { color: 'FFFFFF' },
+              line: { color: col, width: 1 },
+            });
+            const labelTxt = `${showNums ? `${pin.number}. ` : ''}${pin.label}${pin.detail ? `\n${pin.detail}` : ''}`;
+            s.addText(labelTxt, {
+              x: cx + 0.06,
+              y: cy + 0.03,
+              w: cw - 0.12,
+              h: ch - 0.06,
+              fontFace: bodyFont,
+              fontSize: pin.detail ? 8.2 : 9,
+              bold: !pin.detail,
+              color: '0F172A',
+              valign: 'middle',
+              margin: 0,
+              fit: 'shrink',
+            });
+          });
+        }
+
+        // Optional Legend Bar
+        if (showLegend) {
+          const legY = stageY + stageH + 0.1;
+          s.addShape('roundRect', {
+            x: stageX,
+            y: legY,
+            w: stageW,
+            h: 0.36,
+            rectRadius: 0.06,
+            fill: { color: cleanHex(theme.surface) },
+            line: { color: border, width: 0.8 },
+          });
+          const slotW = Math.min(2.6, (stageW - 0.7) / Math.max(1, legend.length));
+          legend.slice(0, 6).forEach((item, lIdx) => {
+            const lx = stageX + 0.2 + lIdx * slotW;
+            s.addShape('rect', {
+              x: lx,
+              y: legY + 0.11,
+              w: 0.14,
+              h: 0.14,
+              fill: { color: cleanHex(item.color) },
+            });
+            s.addText(item.label, {
+              x: lx + 0.2,
+              y: legY + 0.04,
+              w: slotW - 0.28,
+              h: 0.28,
+              fontFace: bodyFont,
+              fontSize: 8.5,
+              color: cleanHex(theme.text),
+              valign: 'middle',
+              margin: 0,
+              fit: 'shrink',
+            });
+          });
+        }
+      });
     } else if (slide.layout === 'mindmap') {
       const mm = slide.mindmapData || {
         center: slide.title || 'Core Topic',
@@ -1300,6 +1702,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           slide.kicker || (isTree ? 'Concept Tree' : 'Mind Map'),
           slide.title,
           slide.showAccentRule,
+          offsets,
         ),
       );
       const branches = (mm.branches || []).slice(0, fitMode ? 8 : 6);
@@ -1312,6 +1715,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         const rootH = mm.subtitle ? 0.84 : 0.64;
         const rootX = marginX + (contentW - rootW) / 2;
         const rootY = areaTop;
+        withPptxOffset(s, offsets, 'mindmap-center', () => {
         s.addShape('roundRect', {
           x: rootX,
           y: rootY,
@@ -1347,6 +1751,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
             fit: 'shrink',
           });
         }
+        });
 
         const count = branches.length;
         const gap = 0.2;
@@ -1392,6 +1797,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
             fill: { color: col },
             line: { type: 'none' },
           });
+          withPptxOffset(s, offsets, `mindmap-branch-${bIdx}`, () => {
           s.addShape('roundRect', {
             x: cx,
             y: cardY,
@@ -1447,6 +1853,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
               fit: 'shrink',
             });
           }
+          });
         });
       } else if (branches.length > 0) {
         const leftCount = Math.ceil(branches.length / 2);
@@ -1516,6 +1923,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
               line: { color: col, width: 1.6 },
             });
 
+            withPptxOffset(s, offsets, `mindmap-branch-${bIdx}`, () => {
             s.addShape('roundRect', {
               x,
               y: cy,
@@ -1570,12 +1978,14 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
                 fit: 'shrink',
               });
             }
+            });
           });
         };
 
         drawColumn(leftList, marginX, true);
         drawColumn(rightList, marginX + contentW - colW, false);
 
+        withPptxOffset(s, offsets, 'mindmap-center', () => {
         s.addShape('roundRect', {
           objectName: 'MindMapHub',
           x: hubX,
@@ -1615,6 +2025,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
             fit: 'shrink',
           });
         }
+        });
       }
       });
 
@@ -1644,7 +2055,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       }
     } else if (slide.layout === 'image-text') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule, offsets),
       );
       const imgW = 5.6;
       const imgH = 4.05;
@@ -1683,8 +2094,10 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           align: 'center',
         });
       }
+      });
       if (slide.imageCaption) {
-        s.addText(slide.imageCaption, {
+        withPptxOffset(s, offsets, 'image-caption', () => {
+        s.addText(slide.imageCaption!, {
           x: marginX,
           y: 6.02,
           w: imgW,
@@ -1693,15 +2106,16 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           fontSize: 10.5,
           color: muted,
         });
+        });
       }
-      });
 
       const tx = marginX + imgW + 0.55;
       const tw = contentW - imgW - 0.55;
       let curY = 2.15;
       withPptxOffset(s, offsets, 'right', () => {
       if (slide.rightHeading) {
-        s.addText(slide.rightHeading, {
+        withPptxOffset(s, offsets, 'right-heading', () => {
+        s.addText(slide.rightHeading!, {
           x: tx,
           y: curY,
           w: tw,
@@ -1711,10 +2125,12 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           bold: true,
           color: text,
         });
+        });
         curY += 0.65;
       }
       if (slide.rightBody) {
-        s.addText(slide.rightBody, {
+        withPptxOffset(s, offsets, 'right-body', () => {
+        s.addText(slide.rightBody!, {
           x: tx,
           y: curY,
           w: tw,
@@ -1725,25 +2141,42 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
         curY += 1.6;
       }
       if (slide.bullets && slide.bullets.length > 0) {
-        s.addText(
-          slide.bullets.slice(0, fitMode ? 12 : 4).map((b) => ({
-            text: `${b}\n`,
-            options: { bullet: true, color: text, fontSize: fitMode ? 12.5 : 14.5, breakLine: true },
-          })),
-          {
-            x: tx,
-            y: curY,
-            w: tw,
-            h: 6.2 - curY,
-            fontFace: bodyFont,
-            lineSpacingMultiple: 1.35,
-            wrap: true,
-            fit: 'shrink',
-          },
-        );
+        const bullets = slide.bullets.slice(0, fitMode ? 12 : 4);
+        const hasBulletOffset = bullets.some((_, bi) => Boolean(offsets?.[`bullet-${bi}`]));
+        withPptxOffset(s, offsets, 'bullets', () => {
+        if (hasBulletOffset) {
+          const bH = Math.max(0.32, (6.2 - curY) / bullets.length);
+          bullets.forEach((b, bi) => {
+            withPptxOffset(s, offsets, `bullet-${bi}`, () => {
+              s.addText(
+                [{ text: b, options: { bullet: true, color: text, fontSize: fitMode ? 12.5 : 14.5 } }],
+                { x: tx, y: curY + bi * bH, w: tw, h: bH, fontFace: bodyFont, wrap: true, fit: 'shrink' },
+              );
+            });
+          });
+        } else {
+          s.addText(
+            bullets.map((b) => ({
+              text: `${b}\n`,
+              options: { bullet: true, color: text, fontSize: fitMode ? 12.5 : 14.5, breakLine: true },
+            })),
+            {
+              x: tx,
+              y: curY,
+              w: tw,
+              h: 6.2 - curY,
+              fontFace: bodyFont,
+              lineSpacingMultiple: 1.35,
+              wrap: true,
+              fit: 'shrink',
+            },
+          );
+        }
+        });
       }
       });
     } else if (slide.layout === 'quote') {
@@ -1759,6 +2192,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         color: brandPrimary,
         align: 'center',
       });
+      withPptxOffset(s, offsets, 'quote-text', () => {
       s.addText(slide.quoteText || slide.title, {
         x: 1.4,
         y: 2.35,
@@ -1773,6 +2207,8 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         wrap: true,
         fit: 'shrink',
       });
+      });
+      withPptxOffset(s, offsets, 'accent', () => {
       s.addShape('rect', {
         x: 6.2,
         y: 4.78,
@@ -1781,8 +2217,10 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         fill: { color: brandPrimary },
         line: { type: 'none' },
       });
+      });
       if (slide.quoteAttribution) {
-        s.addText(slide.quoteAttribution, {
+        withPptxOffset(s, offsets, 'quote-author', () => {
+        s.addText(slide.quoteAttribution!, {
           x: 1.4,
           y: 5.05,
           w: 10.53,
@@ -1792,11 +2230,12 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           color: muted,
           align: 'center',
         });
+        });
       }
       });
     } else if (slide.layout === 'comparison') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule, offsets),
       );
       const gap = 0.45;
       const colW = (contentW - gap) / 2;
@@ -1804,7 +2243,8 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         { side: slide.comparisonLeft, color: brandPrimary },
         { side: slide.comparisonRight, color: brandSecondary },
       ].forEach(({ side, color }, sIdx) => {
-        withPptxOffset(s, offsets, sIdx === 0 ? 'left' : 'right', () => {
+        const prefix = sIdx === 0 ? 'left' : 'right';
+        withPptxOffset(s, offsets, prefix, () => {
         const cx = marginX + sIdx * (colW + gap);
         s.addShape('roundRect', {
           x: cx,
@@ -1823,6 +2263,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           fill: { color },
           line: { type: 'none' },
         });
+        withPptxOffset(s, offsets, `${prefix}-title`, () => {
         s.addText(side?.title || `Column ${sIdx === 0 ? 'A' : 'B'}`, {
           x: cx + 0.35,
           y: 2.32,
@@ -1833,27 +2274,42 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           bold: true,
           color,
         });
-        s.addText(
-          (side?.items || []).slice(0, fitMode ? 12 : 5).map((item) => ({
-            text: `${item}\n`,
-            options: { bullet: true, color: text, fontSize: fitMode ? 13 : 15, breakLine: true },
-          })),
-          {
-            x: cx + 0.35,
-            y: 2.95,
-            w: colW - 0.7,
-            h: 2.9,
-            fontFace: bodyFont,
-            lineSpacingMultiple: 1.4,
-            wrap: true,
-            fit: 'shrink',
-          },
-        );
+        });
+        const items = (side?.items || []).slice(0, fitMode ? 12 : 5);
+        const hasItemOffset = items.some((_, ii) => Boolean(offsets?.[`${prefix}-item-${ii}`]));
+        if (hasItemOffset) {
+          const itemH = Math.max(0.32, 2.9 / Math.max(1, items.length));
+          items.forEach((item, ii) => {
+            withPptxOffset(s, offsets, `${prefix}-item-${ii}`, () => {
+              s.addText(
+                [{ text: item, options: { bullet: true, color: text, fontSize: fitMode ? 13 : 15 } }],
+                { x: cx + 0.35, y: 2.95 + ii * itemH, w: colW - 0.7, h: itemH, fontFace: bodyFont, wrap: true, fit: 'shrink' },
+              );
+            });
+          });
+        } else {
+          s.addText(
+            items.map((item) => ({
+              text: `${item}\n`,
+              options: { bullet: true, color: text, fontSize: fitMode ? 13 : 15, breakLine: true },
+            })),
+            {
+              x: cx + 0.35,
+              y: 2.95,
+              w: colW - 0.7,
+              h: 2.9,
+              fontFace: bodyFont,
+              lineSpacingMultiple: 1.4,
+              wrap: true,
+              fit: 'shrink',
+            },
+          );
+        }
         });
       });
     } else if (slide.layout === 'visual') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || '', slide.title, slide.showAccentRule, offsets),
       );
       withPptxOffset(s, offsets, 'image', () => {
       if (slide.imageDataUrl) {
@@ -1908,7 +2364,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         .filter(Boolean)
         .join('  ·  ');
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, kickerText, slide.title, false),
+        addStdHeader(s, theme, kickerText, slide.title, false, offsets),
       );
 
       const resolvedMcq = getResolvedMcq(slide);
@@ -1958,6 +2414,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       ];
       withPptxOffset(s, offsets, 'options', () => {
       resolvedMcq.options.forEach((opt, oIdx) => {
+        withPptxOffset(s, offsets, `option-${opt.label}`, () => {
         const pos = coords[oIdx];
         const isCorrect = showAnswers && slide.correctAnswer === opt.label;
         const optText = latexToReadable(opt.text);
@@ -2001,6 +2458,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
             fit: 'shrink',
           },
         );
+        });
       });
       });
 
@@ -2040,7 +2498,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         .filter(Boolean)
         .join('  ·  ');
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, kickerText, slide.title || '', false),
+        addStdHeader(s, theme, kickerText, slide.title || '', false, offsets),
       );
 
       const colGap = 0.56;
@@ -2059,6 +2517,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       });
 
       const renderLangColumn = (
+        langPrefix: 'hi' | 'en',
         x: number,
         langLabel: string,
         labelColor: string,
@@ -2077,6 +2536,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         });
 
         const stem = latexToReadable(stemRaw);
+        withPptxOffset(s, offsets, `question-${langPrefix}`, () => {
         s.addText(stem, {
           x,
           y: 1.7,
@@ -2094,11 +2554,13 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
 
         const optStartY = 2.86;
         const optH = 0.5;
         const optGap = 0.09;
         (['A', 'B', 'C', 'D'] as const).forEach((lbl, oIdx) => {
+          withPptxOffset(s, offsets, `option-${langPrefix}-${lbl}`, () => {
           const found = optsRaw.find((o) => o.label === lbl);
           const isCorrect = showAnswers && slide.correctAnswer === lbl;
           const y = optStartY + oIdx * (optH + optGap);
@@ -2143,6 +2605,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
               fit: 'shrink',
             },
           );
+          });
         });
       };
 
@@ -2152,6 +2615,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       const hiOpts = resolvedHiBi.optionsHi.length > 0 ? resolvedHiBi.optionsHi : enOpts;
       withPptxOffset(s, offsets, 'left', () =>
         renderLangColumn(
+          'hi',
           leftX,
           'हिन्दी',
           primary,
@@ -2161,6 +2625,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       );
       withPptxOffset(s, offsets, 'right', () =>
         renderLangColumn(
+          'en',
           rightX,
           'English',
           accent,
@@ -2259,6 +2724,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         : 0.95;
 
       withPptxOffset(s, offsets, 'question', () => {
+      withPptxOffset(s, offsets, 'kicker', () => {
       s.addText(kickerParts.join('  '), {
         x: marginX,
         y: 0.4,
@@ -2269,6 +2735,8 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         bold: true,
         color: primary,
       });
+      });
+      withPptxOffset(s, offsets, 'question-hi', () => {
       s.addText(primaryStem, {
         x: marginX,
         y: curY,
@@ -2286,10 +2754,12 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         wrap: true,
         fit: 'shrink',
       });
+      });
       curY += primaryH + 0.05;
 
       if (showBothStems) {
         const enH = combinedLen > 320 ? 0.95 : combinedLen > 180 ? 0.76 : 0.56;
+        withPptxOffset(s, offsets, 'question-en', () => {
         s.addText(enStem, {
           x: marginX,
           y: curY,
@@ -2307,6 +2777,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
         curY += enH + 0.06;
       }
       });
@@ -2322,6 +2793,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         if (!optText) return;
         const isCorrect = showAnswers && slide.correctAnswer === lbl;
 
+        withPptxOffset(s, offsets, `option-${lbl}`, () => {
         if (isCorrect) {
           s.addShape('roundRect', {
             x: marginX,
@@ -2367,6 +2839,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
             fit: 'shrink',
           },
         );
+        });
         curY += optH + optGap;
       });
       });
@@ -2433,7 +2906,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       });
     } else if (slide.layout === 'formula') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || 'Key Formula', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || 'Key Formula', slide.title, slide.showAccentRule, offsets),
       );
       const formulaStr = latexToReadable(slide.formula || '');
       const fBg = theme.calloutIsDark ? calloutBg : surface;
@@ -2484,32 +2957,47 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       }
       });
       if (slide.bullets && slide.bullets.length > 0) {
+        const fBullets = slide.bullets.slice(0, fitMode ? 12 : 6);
+        const hasBulletOffset = fBullets.some((_, bi) => Boolean(offsets?.[`bullet-${bi}`]));
         withPptxOffset(s, offsets, 'bullets', () => {
-        s.addText(
-          slide.bullets!.slice(0, fitMode ? 12 : 6).map((b) => ({
-            text: `${latexToReadable(b)}\n`,
-            options: { bullet: true, color: text, fontSize: fitMode ? 13 : 15.5, breakLine: true },
-          })),
-          {
-            x: marginX + 0.12,
-            y: 3.6,
-            w: contentW - 0.24,
-            h: 2.95,
-            fontFace: bodyFont,
-            lineSpacingMultiple: 1.32,
-            wrap: true,
-            fit: 'shrink',
-          },
-        );
+        if (hasBulletOffset) {
+          const bH = Math.max(0.32, 2.95 / fBullets.length);
+          fBullets.forEach((b, bi) => {
+            withPptxOffset(s, offsets, `bullet-${bi}`, () => {
+              s.addText(
+                [{ text: latexToReadable(b), options: { bullet: true, color: text, fontSize: fitMode ? 13 : 15.5 } }],
+                { x: marginX + 0.12, y: 3.6 + bi * bH, w: contentW - 0.24, h: bH, fontFace: bodyFont, wrap: true, fit: 'shrink' },
+              );
+            });
+          });
+        } else {
+          s.addText(
+            fBullets.map((b) => ({
+              text: `${latexToReadable(b)}\n`,
+              options: { bullet: true, color: text, fontSize: fitMode ? 13 : 15.5, breakLine: true },
+            })),
+            {
+              x: marginX + 0.12,
+              y: 3.6,
+              w: contentW - 0.24,
+              h: 2.95,
+              fontFace: bodyFont,
+              lineSpacingMultiple: 1.32,
+              wrap: true,
+              fit: 'shrink',
+            },
+          );
+        }
         });
       }
     } else if (slide.layout === 'worked-example') {
       withPptxOffset(s, offsets, 'header', () =>
-        addStdHeader(s, theme, slide.kicker || 'Worked Example', slide.title, slide.showAccentRule),
+        addStdHeader(s, theme, slide.kicker || 'Worked Example', slide.title, slide.showAccentRule, offsets),
       );
       let yPos = 1.58;
       if (slide.subtitle) {
-        s.addText(slide.subtitle, {
+        withPptxOffset(s, offsets, 'subtitle', () => {
+        s.addText(slide.subtitle!, {
           x: marginX,
           y: yPos,
           w: contentW,
@@ -2519,6 +3007,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           color: muted,
           wrap: true,
           fit: 'shrink',
+        });
         });
         yPos += 0.62;
       }
@@ -2533,6 +3022,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       withPptxOffset(s, offsets, 'steps', () => {
 
       steps.forEach((st, stIdx) => {
+        withPptxOffset(s, offsets, `step-${stIdx}`, () => {
         const stepBody = `${latexToReadable(st.content)}${st.formula ? `    |    ${latexToReadable(st.formula)}` : ''}`;
         s.addShape('roundRect', {
           x: marginX,
@@ -2565,6 +3055,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
             fit: 'shrink',
           },
         );
+        });
         yPos += stepH + gap;
       });
       });
@@ -2603,11 +3094,13 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           slide.kicker || (slide.layout === 'summary' ? 'Session Recap' : deck.subject),
           slide.title,
           slide.showAccentRule,
+          offsets,
         ),
       );
       let yPos = slide.showAccentRule ? 1.65 : 1.54;
       if (slide.subtitle) {
-        s.addText(slide.subtitle, {
+        withPptxOffset(s, offsets, 'subtitle', () => {
+        s.addText(slide.subtitle!, {
           x: marginX,
           y: yPos,
           w: contentW,
@@ -2618,38 +3111,53 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
           wrap: true,
           fit: 'shrink',
         });
+        });
         yPos += 0.62;
       }
       if (slide.bullets && slide.bullets.length > 0) {
         const bullets = slide.bullets.slice(0, fitMode ? 16 : 8);
         const totalChars = bullets.reduce((acc, b) => acc + b.length, 0);
+        const bulletFont = pptxFontSizeForLength(totalChars, fitMode ? 14 : 17, 10.5, [
+          [220, 15.5],
+          [380, 13.5],
+          [560, 11.5],
+        ]);
+        const hasBulletOffset = bullets.some((_, bi) => Boolean(offsets?.[`bullet-${bi}`]));
         withPptxOffset(s, offsets, 'bullets', () => {
-        s.addText(
-          bullets.map((b) => ({
-            text: `${latexToReadable(b)}\n`,
-            options: {
-              bullet: true,
-              color: text,
-              fontSize: pptxFontSizeForLength(totalChars, fitMode ? 14 : 17, 10.5, [
-                [220, 15.5],
-                [380, 13.5],
-                [560, 11.5],
-              ]),
-              breakLine: true,
+        if (hasBulletOffset) {
+          const bH = Math.max(0.3, ((slide.callout ? 5.65 : 6.55) - yPos) / bullets.length);
+          bullets.forEach((b, bi) => {
+            withPptxOffset(s, offsets, `bullet-${bi}`, () => {
+              s.addText(
+                [{ text: latexToReadable(b), options: { bullet: true, color: text, fontSize: bulletFont } }],
+                { x: marginX + 0.1, y: yPos + bi * bH, w: contentW - 0.2, h: bH, fontFace: bodyFont, wrap: true, fit: 'shrink' },
+              );
+            });
+          });
+        } else {
+          s.addText(
+            bullets.map((b) => ({
+              text: `${latexToReadable(b)}\n`,
+              options: {
+                bullet: true,
+                color: text,
+                fontSize: bulletFont,
+                breakLine: true,
+              },
+            })),
+            {
+              x: marginX + 0.1,
+              y: yPos,
+              w: contentW - 0.2,
+              h: (slide.callout ? 5.65 : 6.55) - yPos,
+              fontFace: bodyFont,
+              lineSpacingMultiple: fitMode ? 1.2 : 1.35,
+              valign: 'top',
+              wrap: true,
+              fit: 'shrink',
             },
-          })),
-          {
-            x: marginX + 0.1,
-            y: yPos,
-            w: contentW - 0.2,
-            h: (slide.callout ? 5.65 : 6.55) - yPos,
-            fontFace: bodyFont,
-            lineSpacingMultiple: fitMode ? 1.2 : 1.35,
-            valign: 'top',
-            wrap: true,
-            fit: 'shrink',
-          },
-        );
+          );
+        }
         });
       }
       if (slide.callout) {
@@ -2679,7 +3187,55 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       }
     }
 
+    // Floating draggable / resizable image overlays (any slide layout)
+    if (slide.imageOverlays && slide.imageOverlays.length > 0) {
+      slide.imageOverlays.forEach((ov) => {
+        const ox = (ov.x / 100) * 13.333;
+        const oy = (ov.y / 100) * 7.5;
+        const ow = Math.max(0.2, (ov.width / 100) * 13.333);
+        const oh = Math.max(0.2, (ov.height / 100) * 7.5);
+        try {
+          s.addImage({
+            data: ov.dataUrl,
+            x: ox,
+            y: oy,
+            w: ow,
+            h: oh,
+            transparency: Math.round((1 - (ov.opacity ?? 1)) * 100),
+            sizing: { type: ov.fit === 'cover' ? 'cover' : 'contain', w: ow, h: oh },
+          });
+          if (ov.border) {
+            s.addShape('rect', {
+              x: ox,
+              y: oy,
+              w: ow,
+              h: oh,
+              fill: { type: 'none' },
+              line: { color: '334155', width: 1 },
+            });
+          }
+          if (ov.caption) {
+            s.addText(ov.caption, {
+              x: ox,
+              y: oy + oh - 0.26,
+              w: ow,
+              h: 0.24,
+              fontFace: bodyFont,
+              fontSize: 8.5,
+              color: '1E293B',
+              align: 'center',
+              valign: 'middle',
+              fill: { color: 'FFFFFF', transparency: 8 },
+            });
+          }
+        } catch {
+          // Skip invalid overlay image gracefully
+        }
+      });
+    }
+
     if (!hideFooterOnBookend) {
+      withPptxOffset(s, offsets, 'footer', () => {
       const pptxFooter = [footerText || instituteName, classLabel].filter(Boolean).join('  ·  ');
       if (pptxFooter) {
         s.addText(pptxFooter, {
@@ -2706,6 +3262,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         color: muted,
         align: 'right',
         wrap: true,
+      });
       });
     }
 
@@ -3024,23 +3581,28 @@ function drawCanvasHeader(
   titleText: string,
   logoImg: HTMLImageElement | null,
   showRule = false,
+  offsets?: Slide['elementOffsets'],
 ): number {
   const headerMaxW = logoImg ? 790 : 856;
   if (logoImg) {
-    drawImageContain(ctx, logoImg, 868, 28, 40, 40);
+    withCanvasOffset(ctx, offsets, 'logo', () => {
+      drawImageContain(ctx, logoImg, 868, 28, 40, 40);
+    });
   }
   const hasKicker = Boolean(kickerText && kickerText.trim());
   if (hasKicker) {
-    const kickerBlock = fitTextBlock(ctx, kickerText, headerMaxW, 20, {
-      weight: '600',
-      family: theme.bodyFont,
-      maxFontSize: 10.5,
-      minFontSize: 8.5,
-      maxLines: 1,
-    });
-    drawFittedLines(ctx, kickerBlock, 52, 30, theme.slideAccent, {
-      weight: '600',
-      family: theme.bodyFont,
+    withCanvasOffset(ctx, offsets, 'kicker', () => {
+      const kickerBlock = fitTextBlock(ctx, kickerText, headerMaxW, 20, {
+        weight: '600',
+        family: theme.bodyFont,
+        maxFontSize: 10.5,
+        minFontSize: 8.5,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, kickerBlock, 52, 30, theme.slideAccent, {
+        weight: '600',
+        family: theme.bodyFont,
+      });
     });
   }
 
@@ -3053,16 +3615,20 @@ function drawCanvasHeader(
     lineHeightRatio: 1.18,
     maxLines: 2,
   });
-  drawFittedLines(ctx, titleBlock, 52, titleTopY, theme.text, {
-    weight: '700',
-    family: theme.displayFont,
+  withCanvasOffset(ctx, offsets, 'title', () => {
+    drawFittedLines(ctx, titleBlock, 52, titleTopY, theme.text, {
+      weight: '700',
+      family: theme.displayFont,
+    });
   });
 
   let bottomY = titleTopY + titleBlock.totalHeight;
   if (showRule) {
-    ctx.fillStyle = theme.slideAccent;
-    drawRoundRect(ctx, 52, bottomY + 6, 42, 3, 1.5);
-    ctx.fill();
+    withCanvasOffset(ctx, offsets, 'accent', () => {
+      ctx.fillStyle = theme.slideAccent;
+      drawRoundRect(ctx, 52, bottomY + 6, 42, 3, 1.5);
+      ctx.fill();
+    });
     bottomY += 16;
   }
   return Math.max(hasKicker ? 106 : 90, bottomY + 14);
@@ -3098,6 +3664,7 @@ function renderSlideToCanvas(
   slideImg: HTMLImageElement | null,
   showAnswers: boolean,
   scale: number,
+  overlayImgs: Array<HTMLImageElement | null> = [],
 ): void {
   const { palette, instituteName, classLabel, footerText, instructorName } = deck.brandKit;
   const theme = resolveSlideTheme(palette, slide, idx);
@@ -3131,21 +3698,25 @@ function renderSlideToCanvas(
     withCanvasOffset(ctx, offsets, 'hero', () => {
     let textX = 56;
     if (logoImg) {
-      drawImageContain(ctx, logoImg, 56, 62, 60, 60);
+      withCanvasOffset(ctx, offsets, 'logo', () => {
+        drawImageContain(ctx, logoImg, 56, 62, 60, 60);
+      });
       textX = 132;
     }
     const instLine = slide.kicker || [instituteName, classLabel].filter(Boolean).join('  ·  ');
     if (instLine) {
-      const instBlock = fitTextBlock(ctx, instLine, PDF_W - textX - 64, 28, {
-        weight: '600',
-        family: bodyFam,
-        maxFontSize: 12,
-        minFontSize: 9,
-        maxLines: 1,
-      });
-      drawFittedLines(ctx, instBlock, textX, logoImg ? 82 : 148, theme.slideAccent, {
-        weight: '600',
-        family: bodyFam,
+      withCanvasOffset(ctx, offsets, 'kicker', () => {
+        const instBlock = fitTextBlock(ctx, instLine, PDF_W - textX - 64, 28, {
+          weight: '600',
+          family: bodyFam,
+          maxFontSize: 12,
+          minFontSize: 9,
+          maxLines: 1,
+        });
+        drawFittedLines(ctx, instBlock, textX, logoImg ? 82 : 148, theme.slideAccent, {
+          weight: '600',
+          family: bodyFam,
+        });
       });
     }
 
@@ -3157,58 +3728,70 @@ function renderSlideToCanvas(
       lineHeightRatio: 1.18,
       maxLines: 3,
     });
-    drawFittedLines(ctx, titleBlock, 56, 180, theme.text, {
-      weight: '700',
-      family: displayFam,
+    withCanvasOffset(ctx, offsets, 'title', () => {
+      drawFittedLines(ctx, titleBlock, 56, 180, theme.text, {
+        weight: '700',
+        family: displayFam,
+      });
     });
 
     if (slide.subtitle) {
       const subY = 180 + titleBlock.totalHeight + 18;
-      const subBlock = fitTextBlock(ctx, slide.subtitle, 720, Math.max(48, 390 - subY), {
-        weight: '400',
-        family: bodyFam,
-        maxFontSize: 16.5,
-        minFontSize: 12,
-        lineHeightRatio: 1.38,
-        maxLines: 3,
+      withCanvasOffset(ctx, offsets, 'subtitle', () => {
+        const subBlock = fitTextBlock(ctx, slide.subtitle!, 720, Math.max(48, 390 - subY), {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: 16.5,
+          minFontSize: 12,
+          lineHeightRatio: 1.38,
+          maxLines: 3,
+        });
+        drawFittedLines(ctx, subBlock, 56, subY, theme.textMuted, { family: bodyFam });
       });
-      drawFittedLines(ctx, subBlock, 56, subY, theme.textMuted, { family: bodyFam });
     }
 
-    ctx.fillStyle = theme.slideAccent;
-    drawRoundRect(ctx, 56, 408, 64, 4, 2);
-    ctx.fill();
+    withCanvasOffset(ctx, offsets, 'accent', () => {
+      ctx.fillStyle = theme.slideAccent;
+      drawRoundRect(ctx, 56, 408, 64, 4, 2);
+      ctx.fill();
+    });
 
     const metaLine = [deck.subject, instructorName].filter(Boolean).join('  ·  ');
     if (metaLine) {
-      const metaBlock = fitTextBlock(
-        ctx,
-        metaLine,
-        780,
-        28,
-        { weight: '400', family: bodyFam, maxFontSize: 12, minFontSize: 9.5, maxLines: 1 },
-      );
-      drawFittedLines(ctx, metaBlock, 56, 428, theme.textMuted, { family: bodyFam });
+      withCanvasOffset(ctx, offsets, 'meta', () => {
+        const metaBlock = fitTextBlock(
+          ctx,
+          metaLine,
+          780,
+          28,
+          { weight: '400', family: bodyFam, maxFontSize: 12, minFontSize: 9.5, maxLines: 1 },
+        );
+        drawFittedLines(ctx, metaBlock, 56, 428, theme.textMuted, { family: bodyFam });
+      });
     }
     });
   } else if (slide.layout === 'section') {
     withCanvasOffset(ctx, offsets, 'hero', () => {
     if (theme.isBookend) {
-      ctx.fillStyle = theme.slideAccent;
-      drawRoundRect(ctx, PDF_W / 2 - 28, 162, 56, 4, 2);
-      ctx.fill();
+      withCanvasOffset(ctx, offsets, 'accent', () => {
+        ctx.fillStyle = theme.slideAccent;
+        drawRoundRect(ctx, PDF_W / 2 - 28, 162, 56, 4, 2);
+        ctx.fill();
+      });
     }
-    const kickerBlock = fitTextBlock(ctx, slide.kicker || 'Section', 760, 28, {
-      weight: '600',
-      family: bodyFam,
-      maxFontSize: 13,
-      minFontSize: 10,
-      maxLines: 1,
-    });
-    drawFittedLines(ctx, kickerBlock, PDF_W / 2, 188, theme.slideAccent, {
-      weight: '600',
-      family: bodyFam,
-      align: 'center',
+    withCanvasOffset(ctx, offsets, 'kicker', () => {
+      const kickerBlock = fitTextBlock(ctx, slide.kicker || 'Section', 760, 28, {
+        weight: '600',
+        family: bodyFam,
+        maxFontSize: 13,
+        minFontSize: 10,
+        maxLines: 1,
+      });
+      drawFittedLines(ctx, kickerBlock, PDF_W / 2, 188, theme.slideAccent, {
+        weight: '600',
+        family: bodyFam,
+        align: 'center',
+      });
     });
 
     const titleBlock = fitTextBlock(ctx, slide.title, 780, 120, {
@@ -3219,32 +3802,38 @@ function renderSlideToCanvas(
       lineHeightRatio: 1.2,
       maxLines: 3,
     });
-    drawFittedLines(ctx, titleBlock, PDF_W / 2, 226, theme.text, {
-      weight: '700',
-      family: displayFam,
-      align: 'center',
+    withCanvasOffset(ctx, offsets, 'title', () => {
+      drawFittedLines(ctx, titleBlock, PDF_W / 2, 226, theme.text, {
+        weight: '700',
+        family: displayFam,
+        align: 'center',
+      });
     });
 
     if (slide.subtitle) {
-      const subBlock = fitTextBlock(ctx, slide.subtitle, 680, 72, {
-        weight: '400',
-        family: bodyFam,
-        maxFontSize: 15.5,
-        minFontSize: 11.5,
-        lineHeightRatio: 1.35,
-        maxLines: 3,
-      });
-      drawFittedLines(ctx, subBlock, PDF_W / 2, 226 + titleBlock.totalHeight + 18, theme.textMuted, {
-        family: bodyFam,
-        align: 'center',
+      withCanvasOffset(ctx, offsets, 'subtitle', () => {
+        const subBlock = fitTextBlock(ctx, slide.subtitle!, 680, 72, {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: 15.5,
+          minFontSize: 11.5,
+          lineHeightRatio: 1.35,
+          maxLines: 3,
+        });
+        drawFittedLines(ctx, subBlock, PDF_W / 2, 226 + titleBlock.totalHeight + 18, theme.textMuted, {
+          family: bodyFam,
+          align: 'center',
+        });
       });
     }
     });
   } else if (slide.layout === 'closing') {
     withCanvasOffset(ctx, offsets, 'hero', () => {
-    ctx.fillStyle = theme.slideAccent;
-    drawRoundRect(ctx, PDF_W / 2 - 28, 198, 56, 4, 2);
-    ctx.fill();
+    withCanvasOffset(ctx, offsets, 'accent', () => {
+      ctx.fillStyle = theme.slideAccent;
+      drawRoundRect(ctx, PDF_W / 2 - 28, 198, 56, 4, 2);
+      ctx.fill();
+    });
     const titleBlock = fitTextBlock(ctx, slide.title, 760, 110, {
       weight: '700',
       family: displayFam,
@@ -3252,29 +3841,33 @@ function renderSlideToCanvas(
       minFontSize: 24,
       maxLines: 2,
     });
-    drawFittedLines(ctx, titleBlock, PDF_W / 2, 228, theme.text, {
-      weight: '700',
-      family: displayFam,
-      align: 'center',
+    withCanvasOffset(ctx, offsets, 'title', () => {
+      drawFittedLines(ctx, titleBlock, PDF_W / 2, 228, theme.text, {
+        weight: '700',
+        family: displayFam,
+        align: 'center',
+      });
     });
     if (slide.subtitle) {
-      const subBlock = fitTextBlock(ctx, slide.subtitle, 680, 64, {
-        weight: '400',
-        family: bodyFam,
-        maxFontSize: 16,
-        minFontSize: 12,
-        maxLines: 2,
-      });
-      drawFittedLines(ctx, subBlock, PDF_W / 2, 228 + titleBlock.totalHeight + 18, theme.textMuted, {
-        family: bodyFam,
-        align: 'center',
+      withCanvasOffset(ctx, offsets, 'subtitle', () => {
+        const subBlock = fitTextBlock(ctx, slide.subtitle!, 680, 64, {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: 16,
+          minFontSize: 12,
+          maxLines: 2,
+        });
+        drawFittedLines(ctx, subBlock, PDF_W / 2, 228 + titleBlock.totalHeight + 18, theme.textMuted, {
+          family: bodyFam,
+          align: 'center',
+        });
       });
     }
     });
   } else if (slide.layout === 'two-column') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const panelH = 468 - contentTopY;
     const isDarkLeft = !slide.leftPanel?.variant || slide.leftPanel.variant === 'dark';
@@ -3301,7 +3894,9 @@ function renderSlideToCanvas(
         minFontSize: 9,
         maxLines: 1,
       });
-      drawFittedLines(ctx, eb, 80, ly, theme.slideAccent, { weight: '600', family: bodyFam });
+      withCanvasOffset(ctx, offsets, 'left-eyebrow', () => {
+        drawFittedLines(ctx, eb, 80, ly, theme.slideAccent, { weight: '600', family: bodyFam });
+      });
       ly += eb.totalHeight + 10;
     }
     const lt = fitTextBlock(ctx, slide.leftPanel?.title || '', 300, 88, {
@@ -3312,18 +3907,22 @@ function renderSlideToCanvas(
       lineHeightRatio: 1.22,
       maxLines: 3,
     });
-    drawFittedLines(ctx, lt, 80, ly, leftText, { weight: '700', family: displayFam });
+    withCanvasOffset(ctx, offsets, 'left-title', () => {
+      drawFittedLines(ctx, lt, 80, ly, leftText, { weight: '700', family: displayFam });
+    });
     ly += lt.totalHeight + 14;
     if (slide.leftPanel?.body) {
-      const lb = fitTextBlock(ctx, slide.leftPanel.body, 300, 140, {
-        weight: '400',
-        family: bodyFam,
-        maxFontSize: 13.5,
-        minFontSize: 10,
-        lineHeightRatio: 1.36,
-      });
-      drawFittedLines(ctx, lb, 80, ly, isDarkLeft ? palette.bookendMuted || theme.calloutText : theme.textMuted, {
-        family: bodyFam,
+      withCanvasOffset(ctx, offsets, 'left-body', () => {
+        const lb = fitTextBlock(ctx, slide.leftPanel!.body, 300, 140, {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: 13.5,
+          minFontSize: 10,
+          lineHeightRatio: 1.36,
+        });
+        drawFittedLines(ctx, lb, 80, ly, isDarkLeft ? palette.bookendMuted || theme.calloutText : theme.textMuted, {
+          family: bodyFam,
+        });
       });
     }
     });
@@ -3338,7 +3937,9 @@ function renderSlideToCanvas(
         minFontSize: 13,
         maxLines: 1,
       });
-      drawFittedLines(ctx, rh, 440, ry, theme.slideAccent, { weight: '700', family: displayFam });
+      withCanvasOffset(ctx, offsets, 'right-heading', () => {
+        drawFittedLines(ctx, rh, 440, ry, theme.slideAccent, { weight: '700', family: displayFam });
+      });
       ry += rh.totalHeight + 12;
     }
     if (slide.rightBody) {
@@ -3349,31 +3950,38 @@ function renderSlideToCanvas(
         minFontSize: 10.5,
         lineHeightRatio: 1.36,
       });
-      drawFittedLines(ctx, rb, 440, ry, theme.text, { family: bodyFam });
+      withCanvasOffset(ctx, offsets, 'right-body', () => {
+        drawFittedLines(ctx, rb, 440, ry, theme.text, { family: bodyFam });
+      });
       ry += rb.totalHeight + 18;
     }
-    for (const b of (slide.bullets || []).slice(0, fitMode ? 12 : 5)) {
-      ctx.fillStyle = theme.slideAccent;
-      ctx.beginPath();
-      ctx.arc(447, ry + 8, 2.8, 0, Math.PI * 2);
-      ctx.fill();
-      const bb = fitTextBlock(ctx, latexToReadable(b), 446, fitMode ? 32 : 48, {
-        weight: '400',
-        family: bodyFam,
-        maxFontSize: fitMode ? 11.5 : 13.5,
-        minFontSize: 9,
-        lineHeightRatio: 1.28,
-        maxLines: 2,
-      });
-      drawFittedLines(ctx, bb, 459, ry, theme.text, { family: bodyFam });
-      ry += Math.max(fitMode ? 22 : 28, bb.totalHeight + (fitMode ? 6 : 10));
-      if (ry > 466) break;
-    }
+    withCanvasOffset(ctx, offsets, 'bullets', () => {
+      for (const [bi, b] of (slide.bullets || []).slice(0, fitMode ? 12 : 5).entries()) {
+        if (ry > 466) break;
+        const bb = fitTextBlock(ctx, latexToReadable(b), 446, fitMode ? 32 : 48, {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: fitMode ? 11.5 : 13.5,
+          minFontSize: 9,
+          lineHeightRatio: 1.28,
+          maxLines: 2,
+        });
+        const curRy = ry;
+        withCanvasOffset(ctx, offsets, `bullet-${bi}`, () => {
+          ctx.fillStyle = theme.slideAccent;
+          ctx.beginPath();
+          ctx.arc(447, curRy + 8, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+          drawFittedLines(ctx, bb, 459, curRy, theme.text, { family: bodyFam });
+        });
+        ry += Math.max(fitMode ? 22 : 28, bb.totalHeight + (fitMode ? 6 : 10));
+      }
+    });
     });
   } else if (slide.layout === 'card-grid-3') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const gap = 22;
     const cardW = (856 - gap * 2) / 3;
@@ -3381,6 +3989,7 @@ function renderSlideToCanvas(
     const cy = Math.max(contentTopY + 24, 178);
     withCanvasOffset(ctx, offsets, 'cards', () => {
     (slide.cards || []).slice(0, 3).forEach((card, i) => {
+      withCanvasOffset(ctx, offsets, `card-${i}`, () => {
       const cx = 52 + i * (cardW + gap);
       const cardAccent = card.accent === 'secondary' ? palette.accent : palette.primary;
       drawRoundRect(ctx, cx, cy, cardW, cardH, 12);
@@ -3417,12 +4026,13 @@ function renderSlideToCanvas(
         lineHeightRatio: 1.38,
       });
       drawFittedLines(ctx, bb, cx + 22, cy + 66 + tb.totalHeight, theme.textMuted, { family: bodyFam });
+      });
     });
     });
   } else if (slide.layout === 'card-grid-4') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const gapX = 22;
     const gapY = 20;
@@ -3431,6 +4041,7 @@ function renderSlideToCanvas(
     const startY = Math.max(contentTopY + 18, 162);
     withCanvasOffset(ctx, offsets, 'cards', () => {
     (slide.cards || []).slice(0, 4).forEach((card, i) => {
+      withCanvasOffset(ctx, offsets, `card-${i}`, () => {
       const col = i % 2;
       const row = Math.floor(i / 2);
       const cx = 52 + col * (cardW + gapX);
@@ -3471,12 +4082,13 @@ function renderSlideToCanvas(
         lineHeightRatio: 1.35,
       });
       drawFittedLines(ctx, bb, cx + 80, cy + 62, theme.textMuted, { family: bodyFam });
+      });
     });
     });
   } else if (slide.layout === 'table') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const headers = slide.tableHeaders || ['Column 1', 'Column 2', 'Column 3'];
     const rows = (slide.tableRows || []).slice(0, fitMode ? 15 : 7);
@@ -3543,25 +4155,27 @@ function renderSlideToCanvas(
     ctx.lineWidth = 0.75;
     ctx.strokeStyle = theme.surfaceBorder;
     ctx.stroke();
+    });
 
     if (slide.tableNote) {
-      const nb = fitTextBlock(ctx, slide.tableNote, tableW, 28, {
-        weight: '600',
-        family: bodyFam,
-        maxFontSize: 11.5,
-        minFontSize: 9,
-        maxLines: 1,
-      });
-      drawFittedLines(ctx, nb, 52, tableY + hdrH + rowH * rows.length + 14, palette.primary, {
-        weight: '600',
-        family: bodyFam,
+      withCanvasOffset(ctx, offsets, 'table-note', () => {
+        const nb = fitTextBlock(ctx, slide.tableNote!, tableW, 28, {
+          weight: '600',
+          family: bodyFam,
+          maxFontSize: 11.5,
+          minFontSize: 9,
+          maxLines: 1,
+        });
+        drawFittedLines(ctx, nb, 52, tableY + hdrH + rowH * rows.length + 14, palette.primary, {
+          weight: '600',
+          family: bodyFam,
+        });
       });
     }
-    });
   } else if (slide.layout === 'chart') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Data Visual', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Data Visual', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const ch = slide.chartData;
     const boxX = 52;
@@ -3736,17 +4350,19 @@ function renderSlideToCanvas(
       }
 
       if (ch.sourceNote) {
-        ctx.font = `400 10.5px ${bodyFam}`;
-        ctx.fillStyle = theme.textMuted;
-        ctx.textAlign = 'left';
-        ctx.fillText(ch.sourceNote, boxX, boxY + boxH + 18);
+        withCanvasOffset(ctx, offsets, 'chart-note', () => {
+          ctx.font = `400 10.5px ${bodyFam}`;
+          ctx.fillStyle = theme.textMuted;
+          ctx.textAlign = 'left';
+          ctx.fillText(ch.sourceNote!, boxX, boxY + boxH + 18);
+        });
       }
     }
     });
   } else if (slide.layout === 'timeline') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Timeline', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Timeline', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const items = (slide.timelineItems || []).slice(0, fitMode ? 8 : 5);
     if (items.length > 0) {
@@ -3763,6 +4379,7 @@ function renderSlideToCanvas(
       ctx.stroke();
 
       items.forEach((item, idx) => {
+        withCanvasOffset(ctx, offsets, `timeline-${idx}`, () => {
         const cx = 52 + idx * (cardW + gap);
         const col = idx % 2 === 0 ? palette.primary : palette.accent;
         ctx.beginPath();
@@ -3806,13 +4423,14 @@ function renderSlideToCanvas(
           });
           drawFittedLines(ctx, bb, cx + 14, trackY + 112, theme.textMuted, { family: bodyFam });
         }
+        });
       });
       });
     }
   } else if (slide.layout === 'kpi-grid') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Key Figures', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Key Figures', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const stats = (slide.stats || []).slice(0, fitMode ? 6 : 4);
     if (stats.length > 0) {
@@ -3823,6 +4441,7 @@ function renderSlideToCanvas(
       const cardY = contentTopY + 34;
       const cardH = 250;
       stats.forEach((st, idx) => {
+        withCanvasOffset(ctx, offsets, `kpi-${idx}`, () => {
         const cx = 52 + idx * (cardW + gap);
         const col = idx % 2 === 0 ? palette.primary : palette.accent;
         drawRoundRect(ctx, cx, cardY, cardW, cardH, 12);
@@ -3858,13 +4477,14 @@ function renderSlideToCanvas(
           });
           drawFittedLines(ctx, db, cx + 18, cardY + 158, theme.textMuted, { family: bodyFam });
         }
+        });
       });
       });
     }
   } else if (slide.layout === 'process-flow') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Process Flow', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Process Flow', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const steps = (slide.flowSteps || []).slice(0, fitMode ? 7 : 5);
     if (steps.length > 0) {
@@ -3877,6 +4497,7 @@ function renderSlideToCanvas(
       steps.forEach((st, idx) => {
         const cx = 52 + idx * (cardW + arrowW);
         const col = idx % 2 === 0 ? palette.primary : palette.accent;
+        withCanvasOffset(ctx, offsets, `flow-${idx}`, () => {
         drawRoundRect(ctx, cx, cardY, cardW, cardH, 12);
         ctx.fillStyle = theme.surface;
         ctx.fill();
@@ -3911,6 +4532,7 @@ function renderSlideToCanvas(
           });
           drawFittedLines(ctx, db, cx + 14, cardY + 112, theme.textMuted, { family: bodyFam });
         }
+        });
 
         if (idx < steps.length - 1) {
           ctx.font = `700 18px ${bodyFam}`;
@@ -3922,6 +4544,203 @@ function renderSlideToCanvas(
       });
       });
     }
+  } else if (slide.layout === 'labeled-diagram') {
+    let contentTopY = 98;
+    withCanvasOffset(ctx, offsets, 'header', () => {
+      contentTopY = drawCanvasHeader(
+        ctx,
+        theme,
+        slide.kicker || 'Labeled Map / Diagram',
+        slide.title || 'Labeled Map / Diagram',
+        logoImg,
+        slide.showAccentRule,
+        offsets,
+      );
+    });
+    const diag = slide.diagramData || {
+      backgroundMode: slideImg ? 'hybrid' : 'vector',
+      showLabels: true,
+      showPinNumbers: true,
+      showLeaderLines: true,
+      showLegend: false,
+      pins: [],
+      arrows: [],
+      legend: [],
+    };
+    const showLabels = diag.showLabels !== false;
+    const showNums = diag.showPinNumbers !== false;
+    const showLeaders = diag.showLeaderLines !== false;
+    const legend = diag.legend || [];
+    const showLegend = diag.showLegend !== false && legend.length > 0;
+    const stageX = 52;
+    const stageY = Math.max(96, contentTopY + 8);
+    const stageW = PDF_W - 104;
+    const stageH = (showLegend ? 446 : 478) - stageY;
+
+    const toX = (pct: number) => stageX + (pct / 100) * stageW;
+    const toY = (pct: number) => stageY + (pct / 100) * stageH;
+
+    withCanvasOffset(ctx, offsets, 'diagram', () => {
+      ctx.save();
+      drawRoundedRectPath(ctx, stageX, stageY, stageW, stageH, 10);
+      ctx.fillStyle = diag.backgroundMode === 'vector' || !slideImg ? theme.surface : '#FFFFFF';
+      ctx.fill();
+      ctx.strokeStyle = theme.surfaceBorder;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.clip();
+
+      if (slideImg && diag.backgroundMode !== 'vector') {
+        const padX = showLabels && diag.backgroundMode === 'hybrid' ? stageW * 0.15 : 8;
+        drawContainedImage(ctx, slideImg, stageX + padX, stageY + 6, stageW - padX * 2, stageH - 12, 'contain');
+      }
+
+      // Arrows with arrowheads
+      (diag.arrows || []).forEach((arrow) => {
+        const x1 = toX(arrow.fromX);
+        const y1 = toY(arrow.fromY);
+        const x2 = toX(arrow.toX);
+        const y2 = toY(arrow.toY);
+        const col = arrow.color || theme.slideAccent || '#DC2626';
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.2;
+        if (arrow.dashed) ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        const headLen = 9;
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - headLen * Math.cos(ang - Math.PI / 6), y2 - headLen * Math.sin(ang - Math.PI / 6));
+        ctx.lineTo(x2 - headLen * Math.cos(ang + Math.PI / 6), y2 - headLen * Math.sin(ang + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
+        if (arrow.label) {
+          ctx.font = `600 9.5px ${bodyFam}`;
+          const tw = ctx.measureText(arrow.label).width;
+          const mx = (x1 + x2) / 2;
+          const my = (y1 + y2) / 2 - 9;
+          ctx.fillStyle = 'rgba(255,255,255,0.9)';
+          ctx.fillRect(mx - tw / 2 - 3, my - 7, tw + 6, 13);
+          ctx.fillStyle = col;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(arrow.label, mx, my);
+        }
+        ctx.restore();
+      });
+
+      const pins = diag.pins || [];
+      // Leader lines
+      if (showLabels && showLeaders) {
+        pins.forEach((pin) => {
+          if (pin.showLeader === false) return;
+          const px = toX(pin.x);
+          const py = toY(pin.y);
+          const lxPct = typeof pin.labelX === 'number' ? pin.labelX : pin.x < 50 ? 13 : 87;
+          const lyPct = typeof pin.labelY === 'number' ? pin.labelY : pin.y;
+          const lx = toX(lxPct);
+          const ly = toY(lyPct);
+          ctx.save();
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(lx, ly);
+          ctx.stroke();
+          ctx.strokeStyle = pin.color || theme.slideAccent || '#2563EB';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(lx, ly);
+          ctx.stroke();
+          ctx.restore();
+        });
+      }
+
+      // Pins
+      pins.forEach((pin) => {
+        const px = toX(pin.x);
+        const py = toY(pin.y);
+        ctx.save();
+        ctx.fillStyle = pin.color || theme.slideAccent || '#DC2626';
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, 9.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (showNums) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `700 9.5px ${bodyFam}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(pin.number), px, py + 0.5);
+        }
+        ctx.restore();
+      });
+
+      // Callout boxes
+      if (showLabels) {
+        pins.forEach((pin) => {
+          const lxPct = typeof pin.labelX === 'number' ? pin.labelX : pin.x < 50 ? 13 : 87;
+          const lyPct = typeof pin.labelY === 'number' ? pin.labelY : pin.y;
+          const col = pin.color || theme.slideAccent || '#2563EB';
+          const cw = 136;
+          const ch = pin.detail ? 38 : 26;
+          const cx = Math.max(stageX + 6, Math.min(stageX + stageW - cw - 6, toX(lxPct) - cw / 2));
+          const cy = Math.max(stageY + 6, Math.min(stageY + stageH - ch - 6, toY(lyPct) - ch / 2));
+          ctx.save();
+          drawRoundedRectPath(ctx, cx, cy, cw, ch, 5);
+          ctx.fillStyle = 'rgba(255,255,255,0.96)';
+          ctx.fill();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fillStyle = '#0F172A';
+          ctx.font = `600 9.8px ${bodyFam}`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          const mainText = `${showNums ? `${pin.number}. ` : ''}${pin.label}`;
+          ctx.fillText(mainText, cx + 6, pin.detail ? cy + 12 : cy + ch / 2, cw - 12);
+          if (pin.detail) {
+            ctx.fillStyle = '#475569';
+            ctx.font = `400 8px ${bodyFam}`;
+            ctx.fillText(pin.detail, cx + 6, cy + 27, cw - 12);
+          }
+          ctx.restore();
+        });
+      }
+      ctx.restore();
+
+      // Legend bar
+      if (showLegend) {
+        const legY = stageY + stageH + 8;
+        drawRoundedRectPath(ctx, stageX, legY, stageW, 24, 5);
+        ctx.fillStyle = theme.surface;
+        ctx.fill();
+        ctx.strokeStyle = theme.surfaceBorder;
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+        let lx = stageX + 12;
+        ctx.font = `500 9.5px ${bodyFam}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        legend.slice(0, 7).forEach((item) => {
+          ctx.fillStyle = item.color;
+          ctx.fillRect(lx, legY + 7, 10, 10);
+          ctx.fillStyle = theme.text;
+          ctx.fillText(item.label, lx + 15, legY + 12);
+          lx += Math.min(180, ctx.measureText(item.label).width + 32);
+        });
+      }
+    });
   } else if (slide.layout === 'mindmap') {
     const mm = slide.mindmapData || {
       center: slide.title || 'Core Topic',
@@ -3939,6 +4758,7 @@ function renderSlideToCanvas(
         slide.title,
         logoImg,
         slide.showAccentRule,
+        offsets,
       );
     });
     const branches = (mm.branches || []).slice(0, fitMode ? 8 : 6);
@@ -3952,38 +4772,40 @@ function renderSlideToCanvas(
       const rootH = mm.subtitle ? 58 : 44;
       const rootX = (PDF_W - rootW) / 2;
       const rootY = areaTop;
-      drawRoundRect(ctx, rootX, rootY, rootW, rootH, 10);
-      ctx.fillStyle = theme.slideAccent;
-      ctx.fill();
+      withCanvasOffset(ctx, offsets, 'mindmap-center', () => {
+        drawRoundRect(ctx, rootX, rootY, rootW, rootH, 10);
+        ctx.fillStyle = theme.slideAccent;
+        ctx.fill();
 
-      const ctb = fitTextBlock(ctx, mm.center || slide.title, rootW - 28, 32, {
-        weight: '700',
-        family: displayFam,
-        maxFontSize: 14.5,
-        minFontSize: 10.5,
-        maxLines: 1,
-      });
-      drawFittedLines(
-        ctx,
-        ctb,
-        PDF_W / 2,
-        mm.subtitle ? rootY + 9 : rootY + (rootH - ctb.totalHeight) / 2,
-        '#FFFFFF',
-        { weight: '700', family: displayFam, align: 'center' },
-      );
-      if (mm.subtitle) {
-        const csb = fitTextBlock(ctx, mm.subtitle, rootW - 28, 20, {
-          weight: '400',
-          family: bodyFam,
-          maxFontSize: 10,
-          minFontSize: 8,
+        const ctb = fitTextBlock(ctx, mm.center || slide.title, rootW - 28, 32, {
+          weight: '700',
+          family: displayFam,
+          maxFontSize: 14.5,
+          minFontSize: 10.5,
           maxLines: 1,
         });
-        drawFittedLines(ctx, csb, PDF_W / 2, rootY + 34, '#FFFFFF', {
-          family: bodyFam,
-          align: 'center',
-        });
-      }
+        drawFittedLines(
+          ctx,
+          ctb,
+          PDF_W / 2,
+          mm.subtitle ? rootY + 9 : rootY + (rootH - ctb.totalHeight) / 2,
+          '#FFFFFF',
+          { weight: '700', family: displayFam, align: 'center' },
+        );
+        if (mm.subtitle) {
+          const csb = fitTextBlock(ctx, mm.subtitle, rootW - 28, 20, {
+            weight: '400',
+            family: bodyFam,
+            maxFontSize: 10,
+            minFontSize: 8,
+            maxLines: 1,
+          });
+          drawFittedLines(ctx, csb, PDF_W / 2, rootY + 34, '#FFFFFF', {
+            family: bodyFam,
+            align: 'center',
+          });
+        }
+      });
 
       const count = branches.length;
       const gap = 14;
@@ -4026,6 +4848,7 @@ function renderSlideToCanvas(
         ctx.lineTo(midX, cardY);
         ctx.stroke();
 
+        withCanvasOffset(ctx, offsets, `mindmap-branch-${bIdx}`, () => {
         drawRoundRect(ctx, cx, cardY, cardW, cardH, 10);
         ctx.fillStyle = theme.surface;
         ctx.fill();
@@ -4074,6 +4897,7 @@ function renderSlideToCanvas(
           drawFittedLines(ctx, cb, cx + 23, cy, theme.text, { family: bodyFam });
           cy += Math.max(18, cb.totalHeight + 5);
         }
+        });
       });
     } else if (branches.length > 0) {
       const leftCount = Math.ceil(branches.length / 2);
@@ -4117,6 +4941,7 @@ function renderSlideToCanvas(
           ctx.stroke();
           ctx.restore();
 
+          withCanvasOffset(ctx, offsets, `mindmap-branch-${bIdx}`, () => {
           drawRoundRect(ctx, x, cy, colW, cardH, 10);
           ctx.fillStyle = theme.surface;
           ctx.fill();
@@ -4162,44 +4987,47 @@ function renderSlideToCanvas(
             drawFittedLines(ctx, cb, x + 24, py, theme.text, { family: bodyFam });
             py += Math.max(15, cb.totalHeight + 3);
           }
+          });
         });
       };
 
       drawSide(leftList, 52, true);
       drawSide(rightList, PDF_W - 52 - colW, false);
 
-      drawRoundRect(ctx, hubX, hubY, hubW, hubH, 14);
-      ctx.fillStyle = theme.slideAccent;
-      ctx.fill();
+      withCanvasOffset(ctx, offsets, 'mindmap-center', () => {
+        drawRoundRect(ctx, hubX, hubY, hubW, hubH, 14);
+        ctx.fillStyle = theme.slideAccent;
+        ctx.fill();
 
-      const ctb = fitTextBlock(ctx, mm.center || slide.title, hubW - 26, 56, {
-        weight: '700',
-        family: displayFam,
-        maxFontSize: 15,
-        minFontSize: 11,
-        maxLines: 3,
+        const ctb = fitTextBlock(ctx, mm.center || slide.title, hubW - 26, 56, {
+          weight: '700',
+          family: displayFam,
+          maxFontSize: 15,
+          minFontSize: 11,
+          maxLines: 3,
+        });
+        drawFittedLines(
+          ctx,
+          ctb,
+          PDF_W / 2,
+          mm.subtitle ? hubY + 18 : hubY + (hubH - ctb.totalHeight) / 2,
+          '#FFFFFF',
+          { weight: '700', family: displayFam, align: 'center' },
+        );
+        if (mm.subtitle) {
+          const csb = fitTextBlock(ctx, mm.subtitle, hubW - 26, 36, {
+            weight: '400',
+            family: bodyFam,
+            maxFontSize: 10.5,
+            minFontSize: 8.5,
+            maxLines: 2,
+          });
+          drawFittedLines(ctx, csb, PDF_W / 2, hubY + 24 + ctb.totalHeight, '#FFFFFF', {
+            family: bodyFam,
+            align: 'center',
+          });
+        }
       });
-      drawFittedLines(
-        ctx,
-        ctb,
-        PDF_W / 2,
-        mm.subtitle ? hubY + 18 : hubY + (hubH - ctb.totalHeight) / 2,
-        '#FFFFFF',
-        { weight: '700', family: displayFam, align: 'center' },
-      );
-      if (mm.subtitle) {
-        const csb = fitTextBlock(ctx, mm.subtitle, hubW - 26, 36, {
-          weight: '400',
-          family: bodyFam,
-          maxFontSize: 10.5,
-          minFontSize: 8.5,
-          maxLines: 2,
-        });
-        drawFittedLines(ctx, csb, PDF_W / 2, hubY + 24 + ctb.totalHeight, '#FFFFFF', {
-          family: bodyFam,
-          align: 'center',
-        });
-      }
     }
     });
 
@@ -4224,7 +5052,7 @@ function renderSlideToCanvas(
   } else if (slide.layout === 'image-text') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const imgX = 52;
     const imgY = contentTopY + 14;
@@ -4232,33 +5060,34 @@ function renderSlideToCanvas(
     const imgH = 290;
 
     withCanvasOffset(ctx, offsets, 'image', () => {
-
-    if (slideImg) {
-      drawImageCoverRounded(ctx, slideImg, imgX, imgY, imgW, imgH, 12);
-    } else {
-      drawRoundRect(ctx, imgX, imgY, imgW, imgH, 12);
-      ctx.fillStyle = theme.surfaceSoft;
-      ctx.fill();
-      ctx.lineWidth = 0.75;
-      ctx.strokeStyle = theme.surfaceBorder;
-      ctx.stroke();
-      ctx.font = `500 13px ${bodyFam}`;
-      ctx.fillStyle = theme.textMuted;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(slide.imageLabel || 'Visual placeholder', imgX + imgW / 2, imgY + imgH / 2);
-    }
-    if (slide.imageCaption) {
-      const cb = fitTextBlock(ctx, slide.imageCaption, imgW, 24, {
-        weight: '400',
-        family: bodyFam,
-        maxFontSize: 10.5,
-        minFontSize: 8.5,
-        maxLines: 1,
-      });
-      drawFittedLines(ctx, cb, imgX, imgY + imgH + 10, theme.textMuted, { family: bodyFam });
-    }
+      if (slideImg) {
+        drawImageCoverRounded(ctx, slideImg, imgX, imgY, imgW, imgH, 12);
+      } else {
+        drawRoundRect(ctx, imgX, imgY, imgW, imgH, 12);
+        ctx.fillStyle = theme.surfaceSoft;
+        ctx.fill();
+        ctx.lineWidth = 0.75;
+        ctx.strokeStyle = theme.surfaceBorder;
+        ctx.stroke();
+        ctx.font = `500 13px ${bodyFam}`;
+        ctx.fillStyle = theme.textMuted;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(slide.imageLabel || 'Visual placeholder', imgX + imgW / 2, imgY + imgH / 2);
+      }
     });
+    if (slide.imageCaption) {
+      withCanvasOffset(ctx, offsets, 'image-caption', () => {
+        const cb = fitTextBlock(ctx, slide.imageCaption!, imgW, 24, {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: 10.5,
+          minFontSize: 8.5,
+          maxLines: 1,
+        });
+        drawFittedLines(ctx, cb, imgX, imgY + imgH + 10, theme.textMuted, { family: bodyFam });
+      });
+    }
 
     withCanvasOffset(ctx, offsets, 'right', () => {
     let ry = imgY + 18;
@@ -4270,7 +5099,9 @@ function renderSlideToCanvas(
         minFontSize: 14,
         maxLines: 1,
       });
-      drawFittedLines(ctx, rh, 496, ry, theme.text, { weight: '700', family: displayFam });
+      withCanvasOffset(ctx, offsets, 'right-heading', () => {
+        drawFittedLines(ctx, rh, 496, ry, theme.text, { weight: '700', family: displayFam });
+      });
       ry += rh.totalHeight + 12;
     }
     if (slide.rightBody) {
@@ -4281,34 +5112,35 @@ function renderSlideToCanvas(
         minFontSize: 10,
         lineHeightRatio: 1.38,
       });
-      drawFittedLines(ctx, rb, 496, ry, theme.textMuted, { family: bodyFam });
+      withCanvasOffset(ctx, offsets, 'right-body', () => {
+        drawFittedLines(ctx, rb, 496, ry, theme.textMuted, { family: bodyFam });
+      });
       ry += rb.totalHeight + 18;
     }
-    for (const b of (slide.bullets || []).slice(0, fitMode ? 12 : 4)) {
-      ctx.fillStyle = palette.accent;
-      ctx.beginPath();
-      ctx.arc(502, ry + 8, 2.8, 0, Math.PI * 2);
-      ctx.fill();
-      const bb = fitTextBlock(ctx, b, 392, fitMode ? 30 : 44, {
-        weight: '400',
-        family: bodyFam,
-        maxFontSize: fitMode ? 11.5 : 13,
-        minFontSize: 9,
-        maxLines: 2,
-      });
-      drawFittedLines(ctx, bb, 514, ry, theme.text, { family: bodyFam });
-      ry += Math.max(fitMode ? 20 : 26, bb.totalHeight + (fitMode ? 5 : 9));
-      if (ry > 470) break;
-    }
+    withCanvasOffset(ctx, offsets, 'bullets', () => {
+      for (const [bi, b] of (slide.bullets || []).slice(0, fitMode ? 12 : 4).entries()) {
+        if (ry > 470) break;
+        const bb = fitTextBlock(ctx, b, 392, fitMode ? 30 : 44, {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: fitMode ? 11.5 : 13,
+          minFontSize: 9,
+          maxLines: 2,
+        });
+        const curRy = ry;
+        withCanvasOffset(ctx, offsets, `bullet-${bi}`, () => {
+          ctx.fillStyle = palette.accent;
+          ctx.beginPath();
+          ctx.arc(502, curRy + 8, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+          drawFittedLines(ctx, bb, 514, curRy, theme.text, { family: bodyFam });
+        });
+        ry += Math.max(fitMode ? 20 : 26, bb.totalHeight + (fitMode ? 5 : 9));
+      }
+    });
     });
   } else if (slide.layout === 'quote') {
     withCanvasOffset(ctx, offsets, 'quote', () => {
-    ctx.font = `700 66px Georgia, serif`;
-    ctx.fillStyle = palette.primary;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillText('“', PDF_W / 2, 112);
-
     const qb = fitTextBlock(ctx, slide.quoteText || slide.title, 760, 175, {
       weight: '700',
       family: displayFam,
@@ -4316,36 +5148,48 @@ function renderSlideToCanvas(
       minFontSize: 17,
       lineHeightRatio: 1.36,
     });
-    drawFittedLines(ctx, qb, PDF_W / 2, 186, theme.text, {
-      weight: '700',
-      family: displayFam,
-      align: 'center',
+    withCanvasOffset(ctx, offsets, 'quote-text', () => {
+      ctx.font = `700 66px Georgia, serif`;
+      ctx.fillStyle = palette.primary;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText('“', PDF_W / 2, 112);
+
+      drawFittedLines(ctx, qb, PDF_W / 2, 186, theme.text, {
+        weight: '700',
+        family: displayFam,
+        align: 'center',
+      });
     });
 
     const ruleY = 186 + qb.totalHeight + 24;
-    ctx.fillStyle = palette.primary;
-    drawRoundRect(ctx, PDF_W / 2 - 26, ruleY, 52, 3.5, 2);
-    ctx.fill();
+    withCanvasOffset(ctx, offsets, 'accent', () => {
+      ctx.fillStyle = palette.primary;
+      drawRoundRect(ctx, PDF_W / 2 - 26, ruleY, 52, 3.5, 2);
+      ctx.fill();
+    });
 
     if (slide.quoteAttribution) {
-      const ab = fitTextBlock(ctx, slide.quoteAttribution, 640, 32, {
-        weight: '500',
-        family: bodyFam,
-        maxFontSize: 13,
-        minFontSize: 10,
-        maxLines: 1,
-      });
-      drawFittedLines(ctx, ab, PDF_W / 2, ruleY + 18, theme.textMuted, {
-        weight: '500',
-        family: bodyFam,
-        align: 'center',
+      withCanvasOffset(ctx, offsets, 'quote-author', () => {
+        const ab = fitTextBlock(ctx, slide.quoteAttribution!, 640, 32, {
+          weight: '500',
+          family: bodyFam,
+          maxFontSize: 13,
+          minFontSize: 10,
+          maxLines: 1,
+        });
+        drawFittedLines(ctx, ab, PDF_W / 2, ruleY + 18, theme.textMuted, {
+          weight: '500',
+          family: bodyFam,
+          align: 'center',
+        });
       });
     }
     });
   } else if (slide.layout === 'comparison') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const gap = 28;
     const colW = (856 - gap) / 2;
@@ -4356,7 +5200,8 @@ function renderSlideToCanvas(
       { side: slide.comparisonLeft, color: palette.primary },
       { side: slide.comparisonRight, color: palette.accent },
     ].forEach(({ side, color }, sIdx) => {
-      withCanvasOffset(ctx, offsets, sIdx === 0 ? 'left' : 'right', () => {
+      const prefix = sIdx === 0 ? 'left' : 'right';
+      withCanvasOffset(ctx, offsets, prefix, () => {
       const cx = 52 + sIdx * (colW + gap);
       drawRoundRect(ctx, cx, cy, colW, cardH, 12);
       ctx.fillStyle = theme.surface;
@@ -4368,21 +5213,20 @@ function renderSlideToCanvas(
       ctx.fillStyle = color;
       ctx.fillRect(cx + 12, cy, colW - 24, 4);
 
-      const tb = fitTextBlock(ctx, side?.title || `Column ${sIdx === 0 ? 'A' : 'B'}`, colW - 56, 36, {
-        weight: '700',
-        family: displayFam,
-        maxFontSize: 19,
-        minFontSize: 13.5,
-        maxLines: 1,
+      withCanvasOffset(ctx, offsets, `${prefix}-title`, () => {
+        const tb = fitTextBlock(ctx, side?.title || `Column ${sIdx === 0 ? 'A' : 'B'}`, colW - 56, 36, {
+          weight: '700',
+          family: displayFam,
+          maxFontSize: 19,
+          minFontSize: 13.5,
+          maxLines: 1,
+        });
+        drawFittedLines(ctx, tb, cx + 28, cy + 28, color, { weight: '700', family: displayFam });
       });
-      drawFittedLines(ctx, tb, cx + 28, cy + 28, color, { weight: '700', family: displayFam });
 
       let iy = cy + 76;
-      for (const item of (side?.items || []).slice(0, fitMode ? 12 : 5)) {
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(cx + 34, iy + 8, 2.8, 0, Math.PI * 2);
-        ctx.fill();
+      for (const [iIdx, item] of (side?.items || []).slice(0, fitMode ? 12 : 5).entries()) {
+        if (iy > cy + cardH - 16) break;
         const ib = fitTextBlock(ctx, item, colW - 76, fitMode ? 32 : 48, {
           weight: '400',
           family: bodyFam,
@@ -4391,16 +5235,22 @@ function renderSlideToCanvas(
           lineHeightRatio: 1.28,
           maxLines: 2,
         });
-        drawFittedLines(ctx, ib, cx + 46, iy, theme.text, { family: bodyFam });
+        const curIy = iy;
+        withCanvasOffset(ctx, offsets, `${prefix}-item-${iIdx}`, () => {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(cx + 34, curIy + 8, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+          drawFittedLines(ctx, ib, cx + 46, curIy, theme.text, { family: bodyFam });
+        });
         iy += Math.max(fitMode ? 22 : 32, ib.totalHeight + (fitMode ? 6 : 12));
-        if (iy > cy + cardH - 16) break;
       }
       });
     });
   } else if (slide.layout === 'visual') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || '', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const boxY = contentTopY + 12;
     const boxH = 442 - boxY;
@@ -4420,27 +5270,29 @@ function renderSlideToCanvas(
       ctx.textBaseline = 'middle';
       ctx.fillText(slide.imageLabel || 'Upload diagram or map', PDF_W / 2, boxY + boxH / 2);
     }
+    });
     if (slide.imageCaption) {
-      const cb = fitTextBlock(ctx, slide.imageCaption, 820, 26, {
-        weight: '400',
-        family: bodyFam,
-        maxFontSize: 11.5,
-        minFontSize: 9,
-        maxLines: 1,
-      });
-      drawFittedLines(ctx, cb, PDF_W / 2, boxY + boxH + 12, theme.textMuted, {
-        family: bodyFam,
-        align: 'center',
+      withCanvasOffset(ctx, offsets, 'image-caption', () => {
+        const cb = fitTextBlock(ctx, slide.imageCaption!, 820, 26, {
+          weight: '400',
+          family: bodyFam,
+          maxFontSize: 11.5,
+          minFontSize: 9,
+          maxLines: 1,
+        });
+        drawFittedLines(ctx, cb, PDF_W / 2, boxY + boxH + 12, theme.textMuted, {
+          family: bodyFam,
+          align: 'center',
+        });
       });
     }
-    });
   } else if (slide.layout === 'mcq') {
     const kickerText = [`Q${slide.questionNumber ?? idx}`, slide.examTag, slide.difficulty]
       .filter(Boolean)
       .join('  ·  ');
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, kickerText, slide.title, logoImg, false);
+      contentTopY = drawCanvasHeader(ctx, theme, kickerText, slide.title, logoImg, false, offsets);
     });
     const hasAnswerStrip = showAnswers && Boolean(slide.correctAnswer || slide.explanation);
     const bottomLimit = hasAnswerStrip ? 416 : 480;
@@ -4484,6 +5336,7 @@ function renderSlideToCanvas(
     ];
     withCanvasOffset(ctx, offsets, 'options', () => {
     resolvedMcq.options.forEach((opt, oIdx) => {
+      withCanvasOffset(ctx, offsets, `option-${opt.label}`, () => {
       const pos = coords[oIdx];
       const isCorrect = showAnswers && slide.correctAnswer === opt.label;
       drawRoundRect(ctx, pos.x, pos.y, optW, optH, 10);
@@ -4509,6 +5362,7 @@ function renderSlideToCanvas(
       drawFittedLines(ctx, optTextBlock, pos.x + 42, pos.y + (optH - optTextBlock.totalHeight) / 2, theme.text, {
         weight: isCorrect ? '600' : '400',
         family: bodyFam,
+      });
       });
     });
     });
@@ -4550,7 +5404,7 @@ function renderSlideToCanvas(
       .join('  ·  ');
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, kickerText, slide.title || '', logoImg, false);
+      contentTopY = drawCanvasHeader(ctx, theme, kickerText, slide.title || '', logoImg, false, offsets);
     });
 
     const colGap = 36;
@@ -4570,6 +5424,7 @@ function renderSlideToCanvas(
     ctx.restore();
 
     const drawLangColumn = (
+      prefix: 'hi' | 'en',
       x: number,
       langLabel: string,
       labelColor: string,
@@ -4582,22 +5437,25 @@ function renderSlideToCanvas(
       ctx.textBaseline = 'top';
       ctx.fillText(langLabel, x, contentTopY);
 
-      const stemBlock = fitTextBlock(ctx, latexToReadable(stemRaw), colW - 4, 72, {
-        weight: '600',
-        family: bodyFam,
-        maxFontSize: 12.2,
-        minFontSize: 8.6,
-        lineHeightRatio: 1.32,
-      });
-      drawFittedLines(ctx, stemBlock, x, contentTopY + 15, theme.text, {
-        weight: '600',
-        family: bodyFam,
+      withCanvasOffset(ctx, offsets, `question-${prefix}`, () => {
+        const stemBlock = fitTextBlock(ctx, latexToReadable(stemRaw), colW - 4, 72, {
+          weight: '600',
+          family: bodyFam,
+          maxFontSize: 12.2,
+          minFontSize: 8.6,
+          lineHeightRatio: 1.32,
+        });
+        drawFittedLines(ctx, stemBlock, x, contentTopY + 15, theme.text, {
+          weight: '600',
+          family: bodyFam,
+        });
       });
 
       const optTopY = Math.max(contentTopY + 96, 198);
       const optGapY = 8;
       const optH = Math.max(33, (370 - optTopY - optGapY * 3) / 4);
       (['A', 'B', 'C', 'D'] as const).forEach((lbl, oIdx) => {
+        withCanvasOffset(ctx, offsets, `option-${prefix}-${lbl}`, () => {
         const found = optsRaw.find((o) => o.label === lbl);
         const isCorrect = showAnswers && slide.correctAnswer === lbl;
         const y = optTopY + oIdx * (optH + optGapY);
@@ -4626,6 +5484,7 @@ function renderSlideToCanvas(
           weight: isCorrect ? '600' : '400',
           family: bodyFam,
         });
+        });
       });
     };
 
@@ -4635,6 +5494,7 @@ function renderSlideToCanvas(
     const hiOpts = resolvedHiBi.optionsHi.length > 0 ? resolvedHiBi.optionsHi : enOpts;
     withCanvasOffset(ctx, offsets, 'left', () =>
       drawLangColumn(
+        'hi',
         leftX,
         'हिन्दी',
         theme.slideAccent,
@@ -4644,6 +5504,7 @@ function renderSlideToCanvas(
     );
     withCanvasOffset(ctx, offsets, 'right', () =>
       drawLangColumn(
+        'en',
         rightX,
         'English',
         theme.secondaryAccent,
@@ -4732,11 +5593,13 @@ function renderSlideToCanvas(
     const combinedLen = primaryStem.length + (showBothStems ? enStem.length : 0);
 
     withCanvasOffset(ctx, offsets, 'question', () => {
-    ctx.font = `700 ${Math.round(10.5 * activeCanvasFontScale * 10) / 10}px ${bodyFam}`;
-    ctx.fillStyle = theme.slideAccent;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText(kickerParts.join('  '), 52, 34);
+    withCanvasOffset(ctx, offsets, 'kicker', () => {
+      ctx.font = `700 ${Math.round(10.5 * activeCanvasFontScale * 10) / 10}px ${bodyFam}`;
+      ctx.fillStyle = theme.slideAccent;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(kickerParts.join('  '), 52, 34);
+    });
     const hiBlock = fitTextBlock(
       ctx,
       primaryStem,
@@ -4751,9 +5614,11 @@ function renderSlideToCanvas(
         maxLines: 7,
       },
     );
-    drawFittedLines(ctx, hiBlock, 52, curY, theme.text, {
-      weight: '700',
-      family: displayFam,
+    withCanvasOffset(ctx, offsets, 'question-hi', () => {
+      drawFittedLines(ctx, hiBlock, 52, curY, theme.text, {
+        weight: '700',
+        family: displayFam,
+      });
     });
     curY += hiBlock.totalHeight + 6;
 
@@ -4766,9 +5631,11 @@ function renderSlideToCanvas(
         lineHeightRatio: 1.26,
         maxLines: 7,
       });
-      drawFittedLines(ctx, enBlock, 52, curY, theme.text, {
-        weight: '600',
-        family: bodyFam,
+      withCanvasOffset(ctx, offsets, 'question-en', () => {
+        drawFittedLines(ctx, enBlock, 52, curY, theme.text, {
+          weight: '600',
+          family: bodyFam,
+        });
       });
       curY += enBlock.totalHeight + 10;
     } else {
@@ -4786,9 +5653,11 @@ function renderSlideToCanvas(
       const optText = joinInlineBilingualOption(hiOpt, enOpt);
       if (!optText) return;
       const isCorrect = showAnswers && slide.correctAnswer === lbl;
+      const optY = curY;
 
+      withCanvasOffset(ctx, offsets, `option-${lbl}`, () => {
       if (isCorrect) {
-        drawRoundRect(ctx, 52, curY, 856, optH, 6);
+        drawRoundRect(ctx, 52, optY, 856, optH, 6);
         ctx.fillStyle = theme.calloutBg;
         ctx.fill();
         ctx.lineWidth = 1.5;
@@ -4800,7 +5669,7 @@ function renderSlideToCanvas(
       ctx.fillStyle = isCorrect ? theme.slideAccent : theme.text;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`(${lbl})`, 62, curY + optH / 2);
+      ctx.fillText(`(${lbl})`, 62, optY + optH / 2);
 
       const optBlock = fitTextBlock(ctx, optText, 800, optH - 4, {
         weight: isCorrect ? '600' : '400',
@@ -4814,10 +5683,11 @@ function renderSlideToCanvas(
         ctx,
         optBlock,
         96,
-        curY + (optH - optBlock.totalHeight) / 2,
+        optY + (optH - optBlock.totalHeight) / 2,
         isCorrect && theme.calloutIsDark ? theme.calloutText : theme.text,
         { weight: isCorrect ? '600' : '400', family: bodyFam },
       );
+      });
       curY += optH + optGap;
     });
     });
@@ -4880,7 +5750,7 @@ function renderSlideToCanvas(
   } else if (slide.layout === 'formula') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Key Formula', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Key Formula', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     const boxY = contentTopY + 6;
     const boxH = 122;
@@ -4933,11 +5803,8 @@ function renderSlideToCanvas(
     let curY = boxY + boxH + 26;
     const bullets = (slide.bullets || []).slice(0, fitMode ? 12 : 6);
     const perBulletH = bullets.length > 0 ? Math.min(54, (480 - curY) / bullets.length) : 40;
-    for (const b of bullets) {
-      ctx.fillStyle = theme.slideAccent;
-      ctx.beginPath();
-      ctx.arc(62, curY + 8, 3, 0, Math.PI * 2);
-      ctx.fill();
+    for (const [bi, b] of bullets.entries()) {
+      if (curY > 475) break;
       const bBlock = fitTextBlock(ctx, latexToReadable(b), 824, Math.max(18, perBulletH - 6), {
         weight: '400',
         family: bodyFam,
@@ -4945,15 +5812,21 @@ function renderSlideToCanvas(
         minFontSize: 9,
         maxLines: 2,
       });
-      drawFittedLines(ctx, bBlock, 74, curY, theme.text, { family: bodyFam });
+      const bulletY = curY;
+      withCanvasOffset(ctx, offsets, `bullet-${bi}`, () => {
+        ctx.fillStyle = theme.slideAccent;
+        ctx.beginPath();
+        ctx.arc(62, bulletY + 8, 3, 0, Math.PI * 2);
+        ctx.fill();
+        drawFittedLines(ctx, bBlock, 74, bulletY, theme.text, { family: bodyFam });
+      });
       curY += Math.max(perBulletH, bBlock.totalHeight + (fitMode ? 6 : 10));
-      if (curY > 475) break;
     }
     });
   } else if (slide.layout === 'worked-example') {
     let contentTopY = 98;
     withCanvasOffset(ctx, offsets, 'header', () => {
-      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Worked Example', slide.title, logoImg, slide.showAccentRule);
+      contentTopY = drawCanvasHeader(ctx, theme, slide.kicker || 'Worked Example', slide.title, logoImg, slide.showAccentRule, offsets);
     });
     let curY = contentTopY;
     if (slide.subtitle) {
@@ -4964,7 +5837,9 @@ function renderSlideToCanvas(
         minFontSize: 9.5,
         maxLines: 2,
       });
-      drawFittedLines(ctx, subBlock, 52, curY, theme.textMuted, { family: bodyFam });
+      withCanvasOffset(ctx, offsets, 'subtitle', () => {
+        drawFittedLines(ctx, subBlock, 52, curY, theme.textMuted, { family: bodyFam });
+      });
       curY += subBlock.totalHeight + 12;
     }
     const bottomLimit = slide.callout ? 422 : 480;
@@ -4976,7 +5851,9 @@ function renderSlideToCanvas(
         : 70;
     withCanvasOffset(ctx, offsets, 'steps', () => {
     steps.forEach((st, stIdx) => {
-      drawRoundRect(ctx, 52, curY, 856, cardH, 10);
+      const stepY = curY;
+      withCanvasOffset(ctx, offsets, `step-${stIdx}`, () => {
+      drawRoundRect(ctx, 52, stepY, 856, cardH, 10);
       ctx.fillStyle = theme.surface;
       ctx.fill();
       ctx.lineWidth = 0.8;
@@ -4990,7 +5867,7 @@ function renderSlideToCanvas(
         minFontSize: 9,
         maxLines: 1,
       });
-      drawFittedLines(ctx, hb, 72, curY + 10, theme.slideAccent, { weight: '700', family: bodyFam });
+      drawFittedLines(ctx, hb, 72, stepY + 10, theme.slideAccent, { weight: '700', family: bodyFam });
 
       const bodyText = `${latexToReadable(st.content)}${st.formula ? `   |   ${latexToReadable(st.formula)}` : ''}`;
       const bb = fitTextBlock(ctx, bodyText, 816, Math.max(20, cardH - 34), {
@@ -5000,7 +5877,8 @@ function renderSlideToCanvas(
         minFontSize: 9,
         maxLines: 2,
       });
-      drawFittedLines(ctx, bb, 72, curY + 29, theme.text, { family: bodyFam });
+      drawFittedLines(ctx, bb, 72, stepY + 29, theme.text, { family: bodyFam });
+      });
       curY += cardH + gap;
     });
     });
@@ -5033,6 +5911,7 @@ function renderSlideToCanvas(
         slide.title,
         logoImg,
         slide.showAccentRule,
+        offsets,
       );
     });
     let curY = contentTopY + 4;
@@ -5044,18 +5923,17 @@ function renderSlideToCanvas(
         minFontSize: 10,
         maxLines: 2,
       });
-      drawFittedLines(ctx, subBlock, 52, curY, theme.textMuted, { family: bodyFam });
+      withCanvasOffset(ctx, offsets, 'subtitle', () => {
+        drawFittedLines(ctx, subBlock, 52, curY, theme.textMuted, { family: bodyFam });
+      });
       curY += subBlock.totalHeight + 16;
     }
     const bottomLimit = slide.callout ? 414 : 478;
     const bullets = (slide.bullets || []).slice(0, fitMode ? 16 : 8);
     const perBulletH = bullets.length > 0 ? Math.min(56, (bottomLimit - curY) / bullets.length) : 40;
     withCanvasOffset(ctx, offsets, 'bullets', () => {
-    for (const b of bullets) {
-      ctx.fillStyle = theme.slideAccent;
-      ctx.beginPath();
-      ctx.arc(62, curY + 9, 3.2, 0, Math.PI * 2);
-      ctx.fill();
+    for (const [bi, b] of bullets.entries()) {
+      if (curY > bottomLimit - 8) break;
       const bb = fitTextBlock(ctx, latexToReadable(b), 824, Math.max(16, perBulletH - 4), {
         weight: '400',
         family: bodyFam,
@@ -5064,9 +5942,15 @@ function renderSlideToCanvas(
         lineHeightRatio: fitMode ? 1.24 : 1.34,
         maxLines: fitMode ? 2 : 3,
       });
-      drawFittedLines(ctx, bb, 75, curY, theme.text, { family: bodyFam });
+      const bulletY = curY;
+      withCanvasOffset(ctx, offsets, `bullet-${bi}`, () => {
+        ctx.fillStyle = theme.slideAccent;
+        ctx.beginPath();
+        ctx.arc(62, bulletY + 9, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        drawFittedLines(ctx, bb, 75, bulletY, theme.text, { family: bodyFam });
+      });
       curY += Math.max(perBulletH, bb.totalHeight + (fitMode ? 5 : 10));
-      if (curY > bottomLimit - 8) break;
     }
     });
     if (slide.callout) {
@@ -5089,26 +5973,73 @@ function renderSlideToCanvas(
     }
   }
 
+  // Render floating image overlays on top of ANY slide layout
+  if (slide.imageOverlays && slide.imageOverlays.length > 0) {
+    slide.imageOverlays.forEach((ov, oIdx) => {
+      const img = overlayImgs[oIdx];
+      if (!img) return;
+      const ox = (ov.x / 100) * PDF_W;
+      const oy = (ov.y / 100) * PDF_H;
+      const ow = (ov.width / 100) * PDF_W;
+      const oh = (ov.height / 100) * PDF_H;
+      const r = ov.borderRadius ?? 6;
+      ctx.save();
+      ctx.globalAlpha = ov.opacity ?? 1;
+      if (ov.shadow) {
+        ctx.shadowColor = 'rgba(15,23,42,0.28)';
+        ctx.shadowBlur = 14;
+        ctx.shadowOffsetY = 5;
+      }
+      drawRoundedRectPath(ctx, ox, oy, ow, oh, r);
+      ctx.fillStyle = 'rgba(255,255,255,0.001)';
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.save();
+      drawRoundedRectPath(ctx, ox, oy, ow, oh, r);
+      ctx.clip();
+      drawContainedImage(ctx, img, ox, oy, ow, oh, ov.fit === 'cover' ? 'cover' : 'contain');
+      if (ov.caption) {
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.fillRect(ox, oy + oh - 18, ow, 18);
+        ctx.fillStyle = '#1E293B';
+        ctx.font = `500 9.5px ${bodyFam}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(ov.caption, ox + ow / 2, oy + oh - 9, ow - 10);
+      }
+      ctx.restore();
+      if (ov.border) {
+        drawRoundedRectPath(ctx, ox, oy, ow, oh, r);
+        ctx.strokeStyle = 'rgba(15,23,42,0.28)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+      ctx.restore();
+    });
+  }
+
   if (!hideFooterOnBookend) {
-    ctx.strokeStyle = theme.isBookend ? '#4A3127' : theme.surfaceBorder;
-    ctx.lineWidth = 0.75;
-    ctx.beginPath();
-    ctx.moveTo(0, 496);
-    ctx.lineTo(PDF_W, 496);
-    ctx.stroke();
+    withCanvasOffset(ctx, offsets, 'footer', () => {
+      ctx.strokeStyle = theme.isBookend ? '#4A3127' : theme.surfaceBorder;
+      ctx.lineWidth = 0.75;
+      ctx.beginPath();
+      ctx.moveTo(0, 496);
+      ctx.lineTo(PDF_W, 496);
+      ctx.stroke();
 
-    ctx.font = `400 10px ${bodyFam}`;
-    ctx.fillStyle = theme.textMuted;
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    const canvasFooter = [footerText || instituteName, classLabel].filter(Boolean).join('  ·  ');
-    if (canvasFooter) {
-      ctx.fillText(canvasFooter, 52, 518, 760);
-    }
+      ctx.font = `400 10px ${bodyFam}`;
+      ctx.fillStyle = theme.textMuted;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      const canvasFooter = [footerText || instituteName, classLabel].filter(Boolean).join('  ·  ');
+      if (canvasFooter) {
+        ctx.fillText(canvasFooter, 52, 518, 760);
+      }
 
-    ctx.font = `500 10px ${MONO_FAMILY}`;
-    ctx.textAlign = 'right';
-    ctx.fillText(`${idx + 1} / ${total}`, PDF_W - 52, 518);
+      ctx.font = `500 10px ${MONO_FAMILY}`;
+      ctx.textAlign = 'right';
+      ctx.fillText(`${idx + 1} / ${total}`, PDF_W - 52, 518);
+    });
   }
 
   ctx.restore();
@@ -5163,7 +6094,7 @@ export async function downloadPdf(deck: GeneratedDeck, showAnswers = true): Prom
     throw new Error('Could not initialize PDF canvas renderer.');
   }
 
-  const exportSlides = prepareSlidesForExport(deck.slides, showAnswers);
+  const exportSlides = await preEnhanceSlides(prepareSlidesForExport(deck.slides, showAnswers));
   const logoImg = await loadImageSafe(deck.brandKit.logoDataUrl);
   const doc = new jsPDF({
     orientation: 'landscape',
@@ -5195,7 +6126,11 @@ export async function downloadPdf(deck: GeneratedDeck, showAnswers = true): Prom
     }
 
     const slideImg = await loadImageSafe(slide.imageDataUrl);
-    renderSlideToCanvas(ctx, slide, idx, total, deck, logoImg, slideImg, showAnswers, scale);
+    const overlayImgs =
+      slide.imageOverlays && slide.imageOverlays.length > 0
+        ? await Promise.all(slide.imageOverlays.map((ov) => loadImageSafe(ov.dataUrl)))
+        : [];
+    renderSlideToCanvas(ctx, slide, idx, total, deck, logoImg, slideImg, showAnswers, scale, overlayImgs);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.94);
     doc.addImage(dataUrl, 'JPEG', offsetX, offsetY, fitW, fitH, undefined, 'FAST');
   }
@@ -5223,9 +6158,25 @@ export async function downloadSlide4kPng(
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Could not initialize 4K canvas renderer.');
 
+  const [enhancedSlide] = await preEnhanceSlides([slide]);
   const logoImg = await loadImageSafe(deck.brandKit.logoDataUrl);
-  const slideImg = await loadImageSafe(slide.imageDataUrl);
-  renderSlideToCanvas(ctx, slide, safeIdx, deck.slides.length, deck, logoImg, slideImg, showAnswers, scale);
+  const slideImg = await loadImageSafe(enhancedSlide.imageDataUrl);
+  const overlayImgs =
+    enhancedSlide.imageOverlays && enhancedSlide.imageOverlays.length > 0
+      ? await Promise.all(enhancedSlide.imageOverlays.map((ov) => loadImageSafe(ov.dataUrl)))
+      : [];
+  renderSlideToCanvas(
+    ctx,
+    enhancedSlide,
+    safeIdx,
+    deck.slides.length,
+    deck,
+    logoImg,
+    slideImg,
+    showAnswers,
+    scale,
+    overlayImgs,
+  );
 
   canvas.toBlob((blob) => {
     if (!blob) return;
@@ -5308,6 +6259,41 @@ export function generateSlideSvg(
       <line x1="168" y1="780" x2="1752" y2="780" stroke="${theme.surfaceBorder}" stroke-width="2"/>
       ${bars}
       ${ch.sourceNote ? `<text x="104" y="924" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml(ch.sourceNote)}</text>` : ''}
+      <line x1="0" y1="992" x2="1920" y2="992" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
+      <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml([footerText || instituteName, classLabel].filter(Boolean).join('  ·  '))}</text>
+      <text x="1816" y="1038" text-anchor="end" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${safeIdx + 1} / ${deck.slides.length}</text>
+    `;
+  } else if (slide.layout === 'labeled-diagram') {
+    const diag = slide.diagramData || { pins: [], arrows: [], legend: [] };
+    const sx = 104;
+    const sy = 192;
+    const sw = 1712;
+    const sh = 760;
+    const toX = (p: number) => sx + (p / 100) * sw;
+    const toY = (p: number) => sy + (p / 100) * sh;
+    const showLabels = diag.showLabels !== false;
+    const showNums = diag.showPinNumbers !== false;
+    const pinsSvg = (diag.pins || [])
+      .map((pin) => {
+        const px = toX(pin.x);
+        const py = toY(pin.y);
+        const lx = toX(typeof pin.labelX === 'number' ? pin.labelX : pin.x < 50 ? 13 : 87);
+        const ly = toY(typeof pin.labelY === 'number' ? pin.labelY : pin.y);
+        const col = pin.color || theme.slideAccent || '#2563EB';
+        return `
+          ${showLabels && diag.showLeaderLines !== false ? `<line x1="${px}" y1="${py}" x2="${lx}" y2="${ly}" stroke="${col}" stroke-width="2.5" stroke-dasharray="8 6"/>` : ''}
+          <circle cx="${px}" cy="${py}" r="18" fill="${col}" stroke="#FFFFFF" stroke-width="3.5"/>
+          ${showNums ? `<text x="${px}" y="${py + 7}" text-anchor="middle" font-family="${bodyFam}" font-size="18" font-weight="700" fill="#FFFFFF">${pin.number}</text>` : ''}
+          ${showLabels ? `<rect x="${lx - 135}" y="${ly - 28}" width="270" height="56" rx="10" fill="#FFFFFF" stroke="${col}" stroke-width="2"/><text x="${lx}" y="${ly + 8}" text-anchor="middle" font-family="${bodyFam}" font-size="20" font-weight="600" fill="#0F172A">${escapeXml(`${showNums ? `${pin.number}. ` : ''}${pin.label}`)}</text>` : ''}
+        `;
+      })
+      .join('\n');
+    body = `
+      ${slide.kicker ? `<text x="104" y="88" font-family="${bodyFam}" font-size="22" font-weight="600" fill="${theme.slideAccent}">${escapeXml(slide.kicker)}</text>` : ''}
+      <text x="104" y="148" font-family="${displayFam}" font-size="48" font-weight="700" fill="${theme.text}">${escapeXml(slide.title)}</text>
+      <rect x="${sx}" y="${sy}" width="${sw}" height="${sh}" rx="18" fill="#FFFFFF" stroke="${theme.surfaceBorder}" stroke-width="2"/>
+      ${slide.imageDataUrl && diag.backgroundMode !== 'vector' ? `<image href="${slide.imageDataUrl}" x="${sx + 240}" y="${sy + 14}" width="${sw - 480}" height="${sh - 28}" preserveAspectRatio="xMidYMid meet"/>` : ''}
+      ${pinsSvg}
       <line x1="0" y1="992" x2="1920" y2="992" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
       <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml([footerText || instituteName, classLabel].filter(Boolean).join('  ·  '))}</text>
       <text x="1816" y="1038" text-anchor="end" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${safeIdx + 1} / ${deck.slides.length}</text>
@@ -5399,12 +6385,24 @@ export function generateSlideSvg(
     `;
   }
 
+  const overlaySvg = (slide.imageOverlays || [])
+    .map((ov) => {
+      const ox = (ov.x / 100) * 1920;
+      const oy = (ov.y / 100) * 1080;
+      const ow = (ov.width / 100) * 1920;
+      const oh = (ov.height / 100) * 1080;
+      const par = ov.fit === 'cover' ? 'xMidYMid slice' : 'xMidYMid meet';
+      return `<image href="${ov.dataUrl}" x="${ox}" y="${oy}" width="${ow}" height="${oh}" opacity="${ov.opacity ?? 1}" preserveAspectRatio="${par}"/>`;
+    })
+    .join('\n  ');
+
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
   <rect width="1920" height="1080" fill="${theme.bg}"/>
   ${theme.showTopRule ? `<rect width="1920" height="10" fill="${theme.slideAccent}"/>` : ''}
   ${motif}
   ${body}
+  ${overlaySvg}
 </svg>`;
 }
 

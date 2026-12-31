@@ -10,11 +10,14 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Grid3x3,
   ImagePlus,
   KeyRound,
   Languages,
+  Layers,
   ListOrdered,
   Loader2,
+  MapPin,
   Maximize2,
   Move,
   Palette,
@@ -44,12 +47,19 @@ import {
   useState,
 } from 'react';
 import {
+  DiagramPin,
   GeneratedDeck,
+  ImageFilterMode,
+  LabeledDiagramData,
   McqOption,
   Slide,
+  SlideImageOverlay,
   SlideLayout,
   UploadedNoteImage,
 } from '../types/deck';
+import { getImageAspectRatio, optimizeOverlayImageFile } from '../utils/imageEnhance';
+import { autoSpreadDiagramPins } from './LabeledDiagramStage';
+import PresentAnnotator from './PresentAnnotator';
 import SlideCanvas from './SlideCanvas';
 import ResponsiveSlideFrame from './ResponsiveSlideFrame';
 import {
@@ -145,6 +155,7 @@ const LAYOUT_OPTIONS: Array<{ value: SlideLayout; label: string }> = [
   { value: 'kpi-grid', label: 'KPI / Key Stats' },
   { value: 'process-flow', label: 'Process Flow / Diagram' },
   { value: 'mindmap', label: 'M · Mind Map / Concept Tree' },
+  { value: 'labeled-diagram', label: 'N · Labeled Map / Diagram' },
   { value: 'image-text', label: 'H · Image + Text' },
   { value: 'quote', label: 'I · Quote / Takeaway' },
   { value: 'comparison', label: 'J · Comparison' },
@@ -184,13 +195,22 @@ export default function SlideStudioView({
   const [showNotesDrawer, setShowNotesDrawer] = useState(false);
   const [interactionMode, setInteractionMode] = useState<'edit' | 'move'>('edit');
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+  const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [addPinMode, setAddPinMode] = useState(false);
+  const [showGrid, setShowGrid] = useState(false);
+  const [isAutoLabelingMap, setIsAutoLabelingMap] = useState(false);
+  const [presentLabelsVisible, setPresentLabelsVisible] = useState(true);
+  const insertOverlayInputRef = useRef<HTMLInputElement>(null);
+  const stageWrapRef = useRef<HTMLDivElement>(null);
+  const [canvasRegionList, setCanvasRegionList] = useState<Array<{ id: string; label: string }>>([]);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [showAiAppendModal, setShowAiAppendModal] = useState(false);
   const [aiAppendPrompt, setAiAppendPrompt] = useState('');
   const [aiAppendImages, setAiAppendImages] = useState<UploadedNoteImage[]>([]);
   const [aiAppendReplicationFocus, setAiAppendReplicationFocus] = useState<
-    'auto' | 'table' | 'mindmap' | 'process-flow' | 'chart' | 'comparison' | 'mcq'
+    'auto' | 'labeled-diagram' | 'table' | 'mindmap' | 'process-flow' | 'chart' | 'comparison' | 'mcq'
   >('auto');
   const [aiAppendOverflowMode, setAiAppendOverflowMode] = useState<'shift' | 'fit'>('shift');
   const [aiAppendCount, setAiAppendCount] = useState<number | 'auto'>(3);
@@ -201,7 +221,7 @@ export default function SlideStudioView({
   const [aiAppendError, setAiAppendError] = useState<string | null>(null);
   const aiAppendFileRef = useRef<HTMLInputElement>(null);
   const [rebuildFocus, setRebuildFocus] = useState<
-    'auto' | 'table' | 'mindmap' | 'process-flow' | 'chart' | 'comparison' | 'mcq'
+    'auto' | 'labeled-diagram' | 'table' | 'mindmap' | 'process-flow' | 'chart' | 'comparison' | 'mcq'
   >('auto');
   const [rebuildOverflowMode, setRebuildOverflowMode] = useState<'shift' | 'fit'>('shift');
   const [isRebuildingImage, setIsRebuildingImage] = useState(false);
@@ -279,7 +299,32 @@ export default function SlideStudioView({
   useEffect(() => {
     onActiveSlideChange?.(safeIndex);
     setSelectedElementId(null);
+    setSelectedOverlayId(null);
+    setSelectedPinId(null);
+    setAddPinMode(false);
+    setPresentLabelsVisible(true);
   }, [safeIndex, onActiveSlideChange]);
+
+  useEffect(() => {
+    const root = stageWrapRef.current;
+    if (!root || (interactionMode !== 'move' && !(currentSlide?.elementOffsets && Object.keys(currentSlide.elementOffsets).length > 0))) {
+      setCanvasRegionList([]);
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      const nodes = root.querySelectorAll('[data-region-id]');
+      const items: Array<{ id: string; label: string }> = [];
+      const seen = new Set<string>();
+      nodes.forEach((el) => {
+        const id = el.getAttribute('data-region-id');
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        items.push({ id, label: el.getAttribute('data-region-label') || id });
+      });
+      setCanvasRegionList(items);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [interactionMode, safeIndex, currentSlide]);
 
   const indexedSlides = useMemo(() => {
     const q = slideQuery.trim().toLowerCase();
@@ -372,7 +417,7 @@ export default function SlideStudioView({
       if (isEditing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (interactionMode === 'move' && selectedElementId && currentSlide) {
         const step = e.shiftKey ? 2 : 0.5;
-        const clampOffset = (v: number) => Math.round(Math.max(-42, Math.min(42, v)) * 10) / 10;
+        const clampOffset = (v: number) => Math.round(Math.max(-55, Math.min(55, v)) * 10) / 10;
         if (e.key === 'Escape') {
           e.preventDefault();
           setSelectedElementId(null);
@@ -670,6 +715,27 @@ export default function SlideStudioView({
         },
       };
     }
+    if (layout === 'labeled-diagram') {
+      return {
+        id,
+        layout,
+        kicker: 'Labeled Map / Diagram',
+        title: 'Handwritten Map & Labels',
+        subtitle: 'Upload map image or click pins to annotate',
+        diagramData: {
+          diagramType: 'map',
+          backgroundMode: 'hybrid',
+          showLabels: true,
+          showPinNumbers: true,
+          showLeaderLines: true,
+          showLegend: false,
+          imageFilter: 'clean',
+          pins: [],
+          arrows: [],
+          legend: [],
+        },
+      };
+    }
     if (layout === 'image-text') {
       return {
         id,
@@ -777,6 +843,11 @@ export default function SlideStudioView({
                 accent: bIdx % 2 === 0 ? 'primary' : 'secondary',
               }))
             : template.mindmapData!.branches,
+      };
+    } else if (newLayout === 'labeled-diagram' && !src.diagramData) {
+      patch.diagramData = {
+        ...template.diagramData!,
+        backgroundMode: src.imageDataUrl ? 'hybrid' : 'vector',
       };
     } else if (newLayout === 'comparison' && (!src.comparisonLeft || !src.comparisonRight)) {
       if (!src.comparisonLeft) patch.comparisonLeft = template.comparisonLeft;
@@ -948,7 +1019,7 @@ export default function SlideStudioView({
 
   const nudgeSelectedElement = (ddx: number, ddy: number) => {
     if (!currentSlide || !selectedElementId) return;
-    const clampOffset = (v: number) => Math.round(Math.max(-42, Math.min(42, v)) * 10) / 10;
+    const clampOffset = (v: number) => Math.round(Math.max(-55, Math.min(55, v)) * 10) / 10;
     const cur = currentSlide.elementOffsets?.[selectedElementId] ?? { dx: 0, dy: 0 };
     updateSlide(safeIndex, {
       elementOffsets: {
@@ -1242,14 +1313,53 @@ export default function SlideStudioView({
       if (!resp.ok) {
         throw new Error(data.error || 'Could not generate slides.');
       }
-      const rawGenerated: Slide[] = Array.isArray(data.slides) ? data.slides : [];
+      const rawGenerated: Array<Slide & { sourceImageIndex?: number }> = Array.isArray(data.slides)
+        ? data.slides
+        : [];
       if (rawGenerated.length === 0) {
         throw new Error('No slides returned. Try a clearer prompt or higher-resolution image.');
       }
+      // Attach exact uploaded source image onto labeled-diagram slides via sourceImageIndex
+      const hydratedGenerated: Slide[] = await Promise.all(
+        rawGenerated.map(async (s) => {
+          const { sourceImageIndex, ...rest } = s;
+          if (rest.layout === 'labeled-diagram') {
+            const idx =
+              typeof sourceImageIndex === 'number' &&
+              sourceImageIndex >= 0 &&
+              sourceImageIndex < aiAppendImages.length
+                ? sourceImageIndex
+                : aiAppendImages.length === 1
+                  ? 0
+                  : -1;
+            const matchedImg = idx >= 0 ? aiAppendImages[idx] : undefined;
+            if (matchedImg?.dataUrl && !rest.imageDataUrl) {
+              const aspectRatio = await getImageAspectRatio(matchedImg.dataUrl);
+              return {
+                ...rest,
+                imageDataUrl: matchedImg.dataUrl,
+                imageLabel: matchedImg.name || rest.title,
+                diagramData: {
+                  diagramType: 'map',
+                  backgroundMode: 'hybrid',
+                  showLabels: true,
+                  showPinNumbers: true,
+                  showLeaderLines: true,
+                  imageFilter: 'clean',
+                  pins: [],
+                  ...(rest.diagramData || {}),
+                  aspectRatio,
+                },
+              } as Slide;
+            }
+          }
+          return rest as Slide;
+        }),
+      );
       const generated =
         aiAppendOverflowMode === 'shift'
-          ? paginateOverflowSlides(rawGenerated)
-          : rawGenerated;
+          ? paginateOverflowSlides(hydratedGenerated)
+          : hydratedGenerated;
       if (typeof data.extractedContent === 'string' && data.extractedContent.trim()) {
         setLastExtractedContent(data.extractedContent.trim());
         setShowExtractedContent(false);
@@ -1315,14 +1425,38 @@ export default function SlideStudioView({
       if (!resp.ok) {
         throw new Error(data.error || 'Could not rebuild slide image.');
       }
-      const rawGenerated: Slide[] = Array.isArray(data.slides) ? data.slides : [];
+      const rawGenerated: Array<Slide & { sourceImageIndex?: number }> = Array.isArray(data.slides)
+        ? data.slides
+        : [];
       if (rawGenerated.length === 0) {
         throw new Error('Could not extract editable structure from this image.');
       }
+      const rebuildAspect = await getImageAspectRatio(currentSlide.imageDataUrl);
+      const hydratedGenerated: Slide[] = rawGenerated.map((s) => {
+        const { sourceImageIndex: _unused, ...rest } = s;
+        if (rest.layout === 'labeled-diagram' && !rest.imageDataUrl) {
+          return {
+            ...rest,
+            imageDataUrl: currentSlide.imageDataUrl,
+            diagramData: {
+              diagramType: 'map',
+              backgroundMode: 'hybrid',
+              showLabels: true,
+              showPinNumbers: true,
+              showLeaderLines: true,
+              imageFilter: 'clean',
+              pins: [],
+              ...(rest.diagramData || {}),
+              aspectRatio: rebuildAspect,
+            },
+          } as Slide;
+        }
+        return rest as Slide;
+      });
       const generated =
         rebuildOverflowMode === 'shift'
-          ? paginateOverflowSlides(rawGenerated)
-          : rawGenerated;
+          ? paginateOverflowSlides(hydratedGenerated)
+          : hydratedGenerated;
       if (typeof data.extractedContent === 'string' && data.extractedContent.trim()) {
         setLastExtractedContent(data.extractedContent.trim());
         setShowExtractedContent(false);
@@ -1457,17 +1591,258 @@ export default function SlideStudioView({
     if (!file) return;
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return;
     const reader = new FileReader();
-    reader.onload = () => {
-      updateSlide(safeIndex, { imageDataUrl: String(reader.result) });
+    reader.onload = async () => {
+      const dataUrl = String(reader.result);
+      if (currentSlide?.layout === 'labeled-diagram') {
+        const aspectRatio = await getImageAspectRatio(dataUrl);
+        updateSlide(safeIndex, {
+          imageDataUrl: dataUrl,
+          diagramData: {
+            diagramType: 'map',
+            backgroundMode: 'hybrid',
+            showLabels: true,
+            showPinNumbers: true,
+            showLeaderLines: true,
+            imageFilter: 'clean',
+            pins: [],
+            ...(currentSlide.diagramData || {}),
+            aspectRatio,
+          },
+        });
+      } else {
+        updateSlide(safeIndex, { imageDataUrl: dataUrl });
+      }
     };
     reader.readAsDataURL(file);
   };
 
+  // Insert one or more floating draggable/resizable image overlays onto ANY slide
+  const insertOverlayFiles = async (fileList: FileList | File[] | null | undefined) => {
+    if (!fileList || !currentSlide) return;
+    const files = Array.from(fileList).filter((f) =>
+      ['image/png', 'image/jpeg', 'image/webp'].includes(f.type),
+    );
+    if (files.length === 0) return;
+
+    const existing = currentSlide.imageOverlays || [];
+    const created: SlideImageOverlay[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const opt = await optimizeOverlayImageFile(files[i]);
+      const aspectSlide = 16 / 9;
+      let width = opt.naturalAspect >= 1.2 ? 44 : 30;
+      let height = (width * aspectSlide) / Math.max(0.25, opt.naturalAspect);
+      if (height > 62) {
+        height = 62;
+        width = (height * opt.naturalAspect) / aspectSlide;
+      }
+      const offset = (existing.length + i) * 2.5;
+      created.push({
+        id: `img-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        dataUrl: opt.dataUrl,
+        name: opt.name,
+        x: Math.min(92 - width, Math.max(4, Math.round((50 - width / 2 + offset) * 10) / 10)),
+        y: Math.min(90 - height, Math.max(8, Math.round((52 - height / 2 + offset) * 10) / 10)),
+        width: Math.round(width * 10) / 10,
+        height: Math.round(height * 10) / 10,
+        naturalAspect: opt.naturalAspect,
+        opacity: 1,
+        fit: 'contain',
+        borderRadius: 6,
+        shadow: true,
+        border: false,
+        filter: 'original',
+      });
+    }
+    if (created.length > 0) {
+      updateSlide(safeIndex, { imageOverlays: [...existing, ...created] });
+      setSelectedOverlayId(created[created.length - 1].id);
+      setTranslateNotice({
+        tone: 'ok',
+        text: `Inserted ${created.length} image${created.length === 1 ? '' : 's'}. Drag to move, pull corners to resize, or click Auto-Label for maps.`,
+      });
+    }
+  };
+
+  // Dedicated AI map label extraction (preserves original map image + overlays editable pins/labels)
+  const handleAutoLabelMapImage = async (targetDataUrl: string, hintText?: string) => {
+    if (!targetDataUrl || isAutoLabelingMap) return;
+    setIsAutoLabelingMap(true);
+    setTranslateNotice(null);
+    try {
+      const resp = await fetch('/api/extract-map-labels', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageDataUrl: targetDataUrl,
+          hint: hintText || currentSlide?.title || '',
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || 'Could not detect labels on this map.');
+      }
+      const aspectRatio = await getImageAspectRatio(targetDataUrl);
+      const nextDiagram: LabeledDiagramData = {
+        diagramType: 'map',
+        backgroundMode: 'hybrid',
+        showLabels: true,
+        showPinNumbers: true,
+        showLeaderLines: true,
+        imageFilter: 'clean',
+        ...(data.diagramData || {}),
+        pins: Array.isArray(data.diagramData?.pins) ? data.diagramData.pins : [],
+        aspectRatio,
+      };
+      updateSlide(safeIndex, {
+        layout: 'labeled-diagram',
+        title: currentSlide?.title && currentSlide.title !== 'Handwritten Map & Labels'
+          ? currentSlide.title
+          : data.title || 'Labeled Map / Diagram',
+        subtitle: data.subtitle || currentSlide?.subtitle || '',
+        imageDataUrl: targetDataUrl,
+        diagramData: nextDiagram,
+        speakerNotes: data.notes || currentSlide?.speakerNotes,
+      });
+      setSelectedOverlayId(null);
+      setTranslateNotice({
+        tone: 'ok',
+        text: `Detected ${nextDiagram.pins.length} editable map label${nextDiagram.pins.length === 1 ? '' : 's'}. Drag pins or callouts to fine-tune.`,
+      });
+    } catch (err) {
+      setTranslateNotice({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Auto-labeling failed. Try a clearer photo.',
+      });
+    } finally {
+      setIsAutoLabelingMap(false);
+    }
+  };
+
+  // 1-click conversion from any inserted floating image overlay into a Labeled Map slide
+  const handleConvertOverlayToMap = async (ov: SlideImageOverlay) => {
+    if (!currentSlide) return;
+    const aspectRatio = ov.naturalAspect || (await getImageAspectRatio(ov.dataUrl));
+    const remaining = (currentSlide.imageOverlays || []).filter((o) => o.id !== ov.id);
+    const mapSlide: Slide = {
+      id: `slide-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      layout: 'labeled-diagram',
+      kicker: 'Labeled Map / Diagram',
+      title: ov.caption || ov.name?.replace(/\.[^.]+$/, '') || 'Labeled Map / Diagram',
+      subtitle: 'Auto-detecting labels…',
+      imageDataUrl: ov.dataUrl,
+      diagramData: {
+        diagramType: 'map',
+        backgroundMode: 'hybrid',
+        showLabels: true,
+        showPinNumbers: true,
+        showLeaderLines: true,
+        imageFilter: ov.filter && ov.filter !== 'original' ? ov.filter : 'clean',
+        aspectRatio,
+        pins: [],
+        arrows: [],
+        legend: [],
+      },
+    };
+    const insertAt = safeIndex + 1;
+    const nextSlides = [
+      ...deck.slides.slice(0, safeIndex),
+      { ...currentSlide, imageOverlays: remaining },
+      mapSlide,
+      ...deck.slides.slice(insertAt),
+    ];
+    commitDeckUpdate({ ...deck, slides: nextSlides, updatedAt: new Date().toISOString() });
+    setSelectedIndex(insertAt);
+    setSelectedOverlayId(null);
+
+    // Trigger AI label extraction right away on the newly created slide
+    setIsAutoLabelingMap(true);
+    try {
+      const resp = await fetch('/api/extract-map-labels', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageDataUrl: ov.dataUrl,
+          hint: ov.caption || ov.name || currentSlide.title || '',
+        }),
+      });
+      const data = await resp.json();
+      if (resp.ok && data.diagramData) {
+        const latestSlides = nextSlides.map((s) =>
+          s.id === mapSlide.id
+            ? {
+                ...s,
+                title: data.title || s.title,
+                subtitle: data.subtitle || '',
+                diagramData: {
+                  ...s.diagramData!,
+                  ...data.diagramData,
+                  aspectRatio,
+                },
+                speakerNotes: data.notes || s.speakerNotes,
+              }
+            : s,
+        );
+        commitDeckUpdate({ ...deck, slides: latestSlides, updatedAt: new Date().toISOString() });
+        setTranslateNotice({
+          tone: 'ok',
+          text: `Converted image to Labeled Map with ${data.diagramData.pins?.length || 0} editable labels.`,
+        });
+      }
+    } catch {
+      setTranslateNotice({
+        tone: 'error',
+        text: 'Created Labeled Map slide — click Auto-Label Map in the inspector to retry AI detection.',
+      });
+    } finally {
+      setIsAutoLabelingMap(false);
+    }
+  };
+
   if (!currentSlide) return null;
+
+  const selectedOverlay = (currentSlide.imageOverlays || []).find(
+    (o) => o.id === selectedOverlayId,
+  );
 
   return (
     <>
-      <div className="min-h-[calc(100vh-98px)] lg:h-[calc(100vh-61px)] lg:min-h-[640px] flex flex-col bg-[#F6F7F9]">
+      <div
+        onPaste={(e: ClipboardEvent<HTMLDivElement>) => {
+          const target = e.target as HTMLElement | null;
+          if (
+            target &&
+            (target.tagName === 'INPUT' ||
+              target.tagName === 'TEXTAREA' ||
+              target.isContentEditable)
+          ) {
+            return;
+          }
+          const items = e.clipboardData?.items;
+          if (!items) return;
+          const imgFiles: File[] = [];
+          for (let i = 0; i < items.length; i++) {
+            const f = items[i].getAsFile();
+            if (f && f.type.startsWith('image/')) imgFiles.push(f);
+          }
+          if (imgFiles.length > 0) {
+            e.preventDefault();
+            void insertOverlayFiles(imgFiles);
+          }
+        }}
+        className="min-h-[calc(100vh-98px)] lg:h-[calc(100vh-61px)] lg:min-h-[640px] flex flex-col bg-[#F6F7F9]"
+      >
+        {/* Hidden file input for Insert Image onto ANY slide */}
+        <input
+          ref={insertOverlayInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          className="hidden"
+          onChange={(e: ChangeEvent<HTMLInputElement>) => {
+            void insertOverlayFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
         {/* PowerPoint-style Studio Ribbon */}
         <div className="shrink-0 px-3 sm:px-5 py-2.5 bg-white border-b border-[#E2E5EB] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 sm:flex-initial">
@@ -1546,6 +1921,17 @@ export default function SlideStudioView({
                 <span>Move Elements</span>
               </button>
             </div>
+
+            {/* Ribbon Insert Image button (adds floating image onto ANY slide) */}
+            <button
+              type="button"
+              onClick={() => insertOverlayInputRef.current?.click()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-[#E2E5EB] bg-white text-[#111827] hover:bg-[#F8FAFC] hover:border-[#2563EB]/40 whitespace-nowrap shrink-0"
+              title="Insert image, map, or diagram onto this slide (also supports Ctrl+V paste or drag & drop)"
+            >
+              <ImagePlus className="h-3.5 w-3.5 text-[#059669]" />
+              <span className="hidden sm:inline">Insert Image</span>
+            </button>
 
             {/* Ribbon AI Generate Slides button */}
             <button
@@ -1972,17 +2358,42 @@ export default function SlideStudioView({
                 className="w-full transition-all duration-150"
                 style={{ maxWidth: `${Math.round((920 * canvasZoom) / 100)}px` }}
               >
-                <div className="rounded-xl overflow-hidden shadow-lg border border-black/10 bg-white">
+                <div
+                  ref={stageWrapRef}
+                  onDragOver={(e) => {
+                    if (e.dataTransfer?.types?.includes('Files')) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (e.dataTransfer?.files?.length) {
+                      e.preventDefault();
+                      void insertOverlayFiles(e.dataTransfer.files);
+                    }
+                  }}
+                  className="rounded-xl overflow-hidden shadow-lg border border-black/10 bg-white"
+                >
                   <ResponsiveSlideFrame
                     slide={currentSlide}
                     slideNumber={safeIndex + 1}
                     totalSlides={deck.slides.length}
                     brandKit={deck.brandKit}
                     showAnswer={showAnswers}
-                    editable={!isPresenting && interactionMode === 'edit'}
+                    editable={!isPresenting}
                     interactionMode={isPresenting ? 'edit' : interactionMode}
                     selectedElementId={selectedElementId}
                     onSelectElement={setSelectedElementId}
+                    onSwitchToEdit={() => {
+                      setInteractionMode('edit');
+                      setSelectedElementId(null);
+                    }}
+                    selectedOverlayId={selectedOverlayId}
+                    onSelectOverlay={setSelectedOverlayId}
+                    onConvertOverlayToMap={handleConvertOverlayToMap}
+                    selectedPinId={selectedPinId}
+                    onSelectPin={setSelectedPinId}
+                    addPinMode={addPinMode}
+                    showGrid={showGrid && !isPresenting}
                     onUpdateSlide={(patch) => updateSlide(safeIndex, patch)}
                   />
                 </div>
@@ -2013,12 +2424,25 @@ export default function SlideStudioView({
                     </button>
                     <span className="hidden sm:inline ml-2 text-[11px] text-[#64748B]">
                       {interactionMode === 'move'
-                        ? 'Drag any highlighted block to reposition · Arrow keys nudge · Esc deselects'
+                        ? 'Click element to move · Alt+Click for outer group · Double-click to edit · Arrows nudge'
                         : 'Click any text on the slide to edit directly'}
                     </span>
                   </div>
 
                   <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowGrid((g) => !g)}
+                      className={`p-2 rounded-lg border transition-colors ${
+                        showGrid
+                          ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                          : 'border-[#E2E5EB] bg-white text-[#334155] hover:bg-[#F8FAFC]'
+                      }`}
+                      title="Toggle alignment grid overlay"
+                      aria-label="Toggle alignment grid"
+                    >
+                      <Grid3x3 className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => moveSlide(safeIndex, -1)}
@@ -2240,6 +2664,138 @@ export default function SlideStudioView({
                 />
               </div>
 
+              {/* Selected Floating Image Overlay Inspector */}
+              {selectedOverlay && (
+                <div className="p-2.5 rounded-lg border border-[#059669]/30 bg-[#ECFDF5] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#065F46]">
+                      <Layers className="h-3.5 w-3.5 shrink-0" />
+                      Selected Image Overlay
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateSlide(safeIndex, {
+                          imageOverlays: (currentSlide.imageOverlays || []).filter(
+                            (o) => o.id !== selectedOverlay.id,
+                          ),
+                        });
+                        setSelectedOverlayId(null);
+                      }}
+                      className="text-[10px] font-medium text-[#DC2626] hover:underline"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="text-[10px] text-[#334155] font-medium">
+                      Scan filter
+                      <select
+                        value={selectedOverlay.filter || 'original'}
+                        onChange={(e) => {
+                          const next = (currentSlide.imageOverlays || []).map((o) =>
+                            o.id === selectedOverlay.id
+                              ? { ...o, filter: e.target.value as ImageFilterMode }
+                              : o,
+                          );
+                          updateSlide(safeIndex, { imageOverlays: next });
+                        }}
+                        className="mt-0.5 w-full rounded border border-[#CBD5E1] bg-white px-1.5 py-1 text-[11px]"
+                      >
+                        <option value="original">Original</option>
+                        <option value="clean">Clean Scan</option>
+                        <option value="bw">B&amp;W Ink</option>
+                        <option value="high-contrast">High Contrast</option>
+                      </select>
+                    </label>
+                    <label className="text-[10px] text-[#334155] font-medium">
+                      Fit mode
+                      <select
+                        value={selectedOverlay.fit || 'contain'}
+                        onChange={(e) => {
+                          const next = (currentSlide.imageOverlays || []).map((o) =>
+                            o.id === selectedOverlay.id
+                              ? { ...o, fit: e.target.value as 'contain' | 'cover' }
+                              : o,
+                          );
+                          updateSlide(safeIndex, { imageOverlays: next });
+                        }}
+                        className="mt-0.5 w-full rounded border border-[#CBD5E1] bg-white px-1.5 py-1 text-[11px]"
+                      >
+                        <option value="contain">Contain</option>
+                        <option value="cover">Cover Crop</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label className="block text-[10px] text-[#334155] font-medium">
+                    Opacity ({Math.round((selectedOverlay.opacity ?? 1) * 100)}%)
+                    <input
+                      type="range"
+                      min={15}
+                      max={100}
+                      value={Math.round((selectedOverlay.opacity ?? 1) * 100)}
+                      onChange={(e) => {
+                        const val = Number(e.target.value) / 100;
+                        const next = (currentSlide.imageOverlays || []).map((o) =>
+                          o.id === selectedOverlay.id ? { ...o, opacity: val } : o,
+                        );
+                        updateSlide(safeIndex, { imageOverlays: next });
+                      }}
+                      className="w-full accent-[#059669]"
+                    />
+                  </label>
+                  <div className="flex items-center gap-3 text-[11px] text-[#334155]">
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedOverlay.shadow)}
+                        onChange={(e) => {
+                          const next = (currentSlide.imageOverlays || []).map((o) =>
+                            o.id === selectedOverlay.id ? { ...o, shadow: e.target.checked } : o,
+                          );
+                          updateSlide(safeIndex, { imageOverlays: next });
+                        }}
+                      />
+                      Shadow
+                    </label>
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedOverlay.border)}
+                        onChange={(e) => {
+                          const next = (currentSlide.imageOverlays || []).map((o) =>
+                            o.id === selectedOverlay.id ? { ...o, border: e.target.checked } : o,
+                          );
+                          updateSlide(safeIndex, { imageOverlays: next });
+                        }}
+                      />
+                      Border
+                    </label>
+                  </div>
+                  <input
+                    type="text"
+                    value={selectedOverlay.caption || ''}
+                    placeholder="Optional caption"
+                    onChange={(e) => {
+                      const next = (currentSlide.imageOverlays || []).map((o) =>
+                        o.id === selectedOverlay.id ? { ...o, caption: e.target.value } : o,
+                      );
+                      updateSlide(safeIndex, { imageOverlays: next });
+                    }}
+                    className="w-full rounded border border-[#CBD5E1] bg-white px-2 py-1 text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    disabled={isAutoLabelingMap}
+                    onClick={() => void handleConvertOverlayToMap(selectedOverlay)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#1E40AF] text-white text-[11px] font-semibold hover:bg-[#1E3A8A] disabled:opacity-50"
+                  >
+                    <MapPin className="h-3.5 w-3.5" />
+                    {isAutoLabelingMap ? 'Detecting map labels…' : 'Convert to Labeled Map (AI)'}
+                  </button>
+                </div>
+              )}
+
               {(interactionMode === 'move' ||
                 (currentSlide.elementOffsets && Object.keys(currentSlide.elementOffsets).length > 0)) && (
                 <div className="p-2.5 rounded-lg border border-[#2563EB]/30 bg-[#EFF6FF] space-y-2">
@@ -2276,7 +2832,10 @@ export default function SlideStudioView({
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <div className="min-w-0">
                         <div className="text-[11px] font-semibold text-[#111827] truncate">
-                          Selected: <span className="font-mono text-[#1D4ED8]">{selectedElementId}</span>
+                          Selected:{' '}
+                          <span className="text-[#1D4ED8]">
+                            {canvasRegionList.find((r) => r.id === selectedElementId)?.label || selectedElementId}
+                          </span>
                         </div>
                         <div className="text-[10px] font-mono tabular-nums text-[#475569]">
                           x {(currentSlide.elementOffsets?.[selectedElementId]?.dx ?? 0) >= 0 ? '+' : ''}
@@ -2330,8 +2889,51 @@ export default function SlideStudioView({
                     </div>
                   ) : (
                     <p className="text-[10px] text-[#3B82F6] leading-snug">
-                      Click or drag any block on the slide canvas to reposition it. Exported PPTX &amp; PDF match these exact positions.
+                      Click or drag any individual element on the slide (or pick a layer below). Hold Alt+Click for outer groups.
                     </p>
+                  )}
+
+                  {canvasRegionList.length > 0 && (
+                    <div className="pt-1 border-t border-[#BFDBFE]/60">
+                      <div className="text-[10px] font-semibold text-[#1E40AF] mb-1.5">
+                        Slide Elements ({canvasRegionList.length})
+                      </div>
+                      <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto pr-0.5">
+                        {canvasRegionList.map((reg) => {
+                          const isSel = selectedElementId === reg.id;
+                          const off = currentSlide.elementOffsets?.[reg.id];
+                          const isMoved = Boolean(
+                            off && (Math.abs(off.dx) > 0.05 || Math.abs(off.dy) > 0.05),
+                          );
+                          return (
+                            <button
+                              key={reg.id}
+                              type="button"
+                              onClick={() => {
+                                if (interactionMode !== 'move') setInteractionMode('move');
+                                setSelectedElementId(reg.id);
+                              }}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                                isSel
+                                  ? 'bg-[#2563EB] text-white border-[#1D4ED8]'
+                                  : isMoved
+                                    ? 'bg-white text-[#1D4ED8] border-[#60A5FA]'
+                                    : 'bg-white/85 text-[#334155] border-[#CBD5E1] hover:border-[#2563EB]'
+                              }`}
+                            >
+                              {isMoved && (
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    isSel ? 'bg-white' : 'bg-[#2563EB]'
+                                  }`}
+                                />
+                              )}
+                              <span>{reg.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
                 </div>
               )}
@@ -3177,7 +3779,8 @@ export default function SlideStudioView({
                             aria-label="Target editable structure"
                             className="w-full rounded-md border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-medium text-[#111827]"
                           >
-                            <option value="auto">Auto-detect (Table / Mind Map / Flow / Chart)</option>
+                            <option value="auto">Auto-detect (Map / Table / Mind Map / Flow / Chart)</option>
+                            <option value="labeled-diagram">Replicate as Labeled Map / Diagram (keeps map + labels)</option>
                             <option value="table">Rebuild as Editable Table</option>
                             <option value="mindmap">Rebuild as Mind Map Tree</option>
                             <option value="process-flow">Rebuild as Process Flow</option>
@@ -3494,6 +4097,237 @@ export default function SlideStudioView({
                       />
                     </div>
                   )}
+
+                  {currentSlide.layout === 'labeled-diagram' && (() => {
+                    const diag: LabeledDiagramData = currentSlide.diagramData || {
+                      diagramType: 'map',
+                      backgroundMode: currentSlide.imageDataUrl ? 'hybrid' : 'vector',
+                      showLabels: true,
+                      showPinNumbers: true,
+                      showLeaderLines: true,
+                      showLegend: false,
+                      imageFilter: 'clean',
+                      pins: [],
+                      arrows: [],
+                      legend: [],
+                    };
+                    const setDiag = (patch: Partial<LabeledDiagramData>) => {
+                      updateSlide(safeIndex, { diagramData: { ...diag, ...patch } });
+                    };
+                    const updatePin = (pinId: string, patch: Partial<DiagramPin>) => {
+                      setDiag({
+                        pins: (diag.pins || []).map((p) =>
+                          p.id === pinId ? { ...p, ...patch } : p,
+                        ),
+                      });
+                    };
+                    const deletePin = (pinId: string) => {
+                      const nextPins = (diag.pins || [])
+                        .filter((p) => p.id !== pinId)
+                        .map((p, i) => ({ ...p, number: i + 1 }));
+                      setDiag({ pins: nextPins });
+                      if (selectedPinId === pinId) setSelectedPinId(null);
+                    };
+
+                    return (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1E40AF]">
+                            <MapPin className="h-3.5 w-3.5" />
+                            Labeled Map &amp; Diagram
+                          </span>
+                          <label className="cursor-pointer px-2 py-1 rounded border border-[#CBD5E1] bg-white text-[10px] font-semibold text-[#1E40AF] hover:bg-[#EEF2FF]">
+                            {currentSlide.imageDataUrl ? 'Replace map' : 'Upload map'}
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              className="hidden"
+                              onChange={(e) => handleSlideImageUpload(e.target.files?.[0])}
+                            />
+                          </label>
+                        </div>
+
+                        {currentSlide.imageDataUrl && (
+                          <button
+                            type="button"
+                            disabled={isAutoLabelingMap}
+                            onClick={() =>
+                              void handleAutoLabelMapImage(
+                                currentSlide.imageDataUrl!,
+                                currentSlide.title,
+                              )
+                            }
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1E40AF] text-white text-[11px] font-semibold hover:bg-[#1E3A8A] disabled:opacity-50"
+                          >
+                            {isAutoLabelingMap ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Detecting map labels…
+                              </>
+                            ) : (
+                              <>
+                                <Wand2 className="h-3.5 w-3.5" />
+                                Auto-Label Map with AI
+                              </>
+                            )}
+                          </button>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className="text-[10px] text-[#334155] font-medium">
+                            Background mode
+                            <select
+                              value={diag.backgroundMode || 'hybrid'}
+                              onChange={(e) =>
+                                setDiag({
+                                  backgroundMode: e.target.value as 'image' | 'vector' | 'hybrid',
+                                })
+                              }
+                              className="mt-0.5 w-full rounded border border-[#CBD5E1] bg-white px-1.5 py-1 text-[11px]"
+                            >
+                              <option value="hybrid">Map + Labels</option>
+                              <option value="image">Clean Map Only</option>
+                              <option value="vector">Grid Blueprint</option>
+                            </select>
+                          </label>
+                          <label className="text-[10px] text-[#334155] font-medium">
+                            Scan filter
+                            <select
+                              value={diag.imageFilter || 'clean'}
+                              onChange={(e) =>
+                                setDiag({ imageFilter: e.target.value as ImageFilterMode })
+                              }
+                              className="mt-0.5 w-full rounded border border-[#CBD5E1] bg-white px-1.5 py-1 text-[11px]"
+                            >
+                              <option value="clean">Clean Scan</option>
+                              <option value="original">Original Photo</option>
+                              <option value="bw">B&amp;W Ink</option>
+                              <option value="high-contrast">High Contrast</option>
+                            </select>
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] text-[#334155]">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={diag.showLabels !== false}
+                              onChange={(e) => setDiag({ showLabels: e.target.checked })}
+                            />
+                            Show labels
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={diag.showPinNumbers !== false}
+                              onChange={(e) => setDiag({ showPinNumbers: e.target.checked })}
+                            />
+                            Pin numbers
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={diag.showLeaderLines !== false}
+                              onChange={(e) => setDiag({ showLeaderLines: e.target.checked })}
+                            />
+                            Leader lines
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={diag.showLegend !== false}
+                              onChange={(e) => setDiag({ showLegend: e.target.checked })}
+                            />
+                            Legend bar
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setAddPinMode((v) => !v)}
+                            className={`px-2 py-1.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                              addPinMode
+                                ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                                : 'bg-white text-[#1E40AF] border-[#BFDBFE] hover:bg-[#EFF6FF]'
+                            }`}
+                          >
+                            {addPinMode ? 'Done adding pins' : '+ Add Pin on Click'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDiag({ pins: autoSpreadDiagramPins(diag.pins || []) })
+                            }
+                            disabled={(diag.pins || []).length === 0}
+                            className="px-2 py-1.5 rounded-md text-[11px] font-semibold border border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
+                          >
+                            Auto-Spread Labels
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                          {(diag.pins || []).length === 0 ? (
+                            <p className="text-[11px] text-[#64748B] leading-snug">
+                              Upload a handwritten map/diagram and click Auto-Label Map, or use + Add Pin on Click.
+                            </p>
+                          ) : (
+                            (diag.pins || []).map((pin) => {
+                              const isSel = selectedPinId === pin.id;
+                              return (
+                                <div
+                                  key={pin.id}
+                                  onClick={() => setSelectedPinId(pin.id)}
+                                  className={`p-2 rounded-md border space-y-1 cursor-pointer ${
+                                    isSel
+                                      ? 'border-[#2563EB] bg-[#EFF6FF]'
+                                      : 'border-[#E2E5EB] bg-white'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="color"
+                                      value={pin.color || '#DC2626'}
+                                      onChange={(e) => updatePin(pin.id, { color: e.target.value })}
+                                      className="w-5 h-5 rounded border-0 p-0 cursor-pointer shrink-0"
+                                      aria-label={`Pin ${pin.number} color`}
+                                    />
+                                    <span className="text-[10px] font-bold text-[#475569] tabular-nums shrink-0">
+                                      #{pin.number}
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={pin.label}
+                                      onChange={(e) => updatePin(pin.id, { label: e.target.value })}
+                                      className="flex-1 min-w-0 rounded border border-[#D4DAE3] px-1.5 py-0.5 text-[11px] font-medium"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        deletePin(pin.id);
+                                      }}
+                                      className="text-[#94A3B8] hover:text-[#DC2626]"
+                                      title="Delete pin"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                  <input
+                                    type="text"
+                                    value={pin.detail || ''}
+                                    placeholder="Short note / detail (optional)"
+                                    onChange={(e) => updatePin(pin.id, { detail: e.target.value })}
+                                    className="w-full rounded border border-[#E2E5EB] px-1.5 py-0.5 text-[10px] text-[#475569]"
+                                  />
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {currentSlide.layout === 'mindmap' && (() => {
                     const mm = currentSlide.mindmapData || {
@@ -3922,7 +4756,10 @@ export default function SlideStudioView({
                     className="w-full rounded-lg border border-[#D4DAE3] bg-white px-3 py-2 text-xs font-medium text-[#111827] focus:outline-none focus:border-[#1E40AF]"
                   >
                     <option value="auto">
-                      Auto-detect layout (Tables, Mind Maps, Diagrams, Charts, Notes)
+                      Auto-detect layout (Maps, Tables, Mind Maps, Diagrams, Charts, Notes)
+                    </option>
+                    <option value="labeled-diagram">
+                      Replicate as Labeled Map / Diagram (keeps map + editable labels)
                     </option>
                     <option value="table">Replicate as Table (exact rows &amp; columns)</option>
                     <option value="mindmap">Replicate as Mind Map / Concept Tree</option>
@@ -3932,7 +4769,7 @@ export default function SlideStudioView({
                     <option value="mcq">Extract as Practice MCQs</option>
                   </select>
                   <p className="text-[11px] text-[#475569] leading-snug">
-                    Two-Way AI: 1. Extracts 100% of visible image content · 2. Designs structured editable PPT slides.
+                    Two-Way AI: 1. Extracts 100% of visible content &amp; map labels · 2. Designs clean editable PPT slides.
                   </p>
                 </div>
               )}
@@ -4065,7 +4902,7 @@ export default function SlideStudioView({
 
       {/* Fullscreen Digital Board Presentation Mode */}
       {isPresenting && (
-        <div className="fixed inset-0 z-50 bg-[#0A0D12] flex flex-col items-center justify-center p-3 sm:p-6 md:p-8 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <div className="fixed inset-0 z-50 bg-[#0A0D12] flex flex-col items-center justify-center p-3 sm:p-6 md:p-8 pb-[max(4.5rem,env(safe-area-inset-bottom))]">
           <div className="w-full max-w-[1280px] flex-1 flex items-center justify-center min-h-0">
             <div className="w-full rounded-lg overflow-hidden shadow-2xl">
               <ResponsiveSlideFrame
@@ -4074,16 +4911,21 @@ export default function SlideStudioView({
                 totalSlides={deck.slides.length}
                 brandKit={deck.brandKit}
                 showAnswer={showAnswers}
+                showLabelsOverride={
+                  currentSlide.layout === 'labeled-diagram'
+                    ? presentLabelsVisible
+                    : undefined
+                }
               />
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-white/90 text-xs">
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-white/90 text-xs z-50">
             <button
               type="button"
               onClick={() => setSelectedIndex((i) => Math.max(0, i - 1))}
               disabled={safeIndex === 0}
-              className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35"
+              className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35"
             >
               Prev
             </button>
@@ -4094,26 +4936,33 @@ export default function SlideStudioView({
               type="button"
               onClick={() => setSelectedIndex((i) => Math.min(deck.slides.length - 1, i + 1))}
               disabled={safeIndex === deck.slides.length - 1}
-              className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35"
+              className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35"
             >
               Next
             </button>
             <button
               type="button"
               onClick={() => setShowAnswers((v) => !v)}
-              className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20"
+              className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20"
             >
               {showAnswers ? 'Hide answer' : 'Reveal answer'}
             </button>
             <button
               type="button"
               onClick={() => setIsPresenting(false)}
-              className="px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 inline-flex items-center gap-1"
+              className="px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 inline-flex items-center gap-1"
             >
               <X className="h-3.5 w-3.5" />
               Exit
             </button>
           </div>
+
+          <PresentAnnotator
+            slideKey={`${currentSlide.id}-${safeIndex}`}
+            isLabeledDiagram={currentSlide.layout === 'labeled-diagram'}
+            labelsVisible={presentLabelsVisible}
+            onToggleLabels={() => setPresentLabelsVisible((v) => !v)}
+          />
         </div>
       )}
     </>
