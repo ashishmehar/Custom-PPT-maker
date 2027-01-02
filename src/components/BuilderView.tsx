@@ -40,7 +40,7 @@ interface BuilderViewProps {
   errorMessage: string | null;
   onClearError: () => void;
   onOpenBrandKit: () => void;
-  onOpenTemplate?: () => void;
+  onOpenTemplate?: (palette?: ThemePalette) => void;
 }
 
 const ACCEPTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -780,7 +780,9 @@ export default function BuilderView({
                             {theme.name}
                           </div>
                           <div className="text-[11px] text-[#64748B] truncate">
-                            12 master layouts · Espresso, Ivory, Terracotta &amp; Teal
+                            {theme.isDark
+                              ? '12 master layouts · Deep Ebony, Cocoa, Terracotta & Teal'
+                              : '12 master layouts · Espresso, Ivory, Terracotta & Teal'}
                           </div>
                         </div>
                       </button>
@@ -788,7 +790,7 @@ export default function BuilderView({
                       {onOpenTemplate && (
                         <button
                           type="button"
-                          onClick={onOpenTemplate}
+                          onClick={() => onOpenTemplate(theme)}
                           className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#D4DAE3] bg-white hover:bg-[#F8FAFC] text-[11px] font-semibold text-[#1E40AF] whitespace-nowrap"
                         >
                           Open template

@@ -16,7 +16,7 @@ interface BrandKitViewProps {
   onChangeBrandKit: (kit: BrandKit) => void;
   onSaveKit: (kit: BrandKit) => void;
   onDeleteKit: (id: string) => void;
-  onOpenTemplate?: () => void;
+  onOpenTemplate?: (palette?: ThemePalette) => void;
 }
 
 const PREVIEW_SLIDE: Slide = {
@@ -470,7 +470,7 @@ export default function BrandKitView({
                       {onOpenTemplate && (
                         <button
                           type="button"
-                          onClick={onOpenTemplate}
+                          onClick={() => onOpenTemplate(theme)}
                           className="shrink-0 px-3 py-2 rounded-lg bg-[#1E40AF] hover:bg-[#1E3A8A] text-white text-xs font-semibold whitespace-nowrap transition-colors"
                         >
                           Open 12-slide template

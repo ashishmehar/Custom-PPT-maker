@@ -74,7 +74,9 @@ export function resolveSlideTheme(
   const calloutIsDark = Boolean(palette.calloutBg);
   const calloutBg = palette.calloutBg || surface;
   const calloutText = palette.calloutText || secondaryAccent;
-  const calloutBorder = palette.calloutBg || secondaryAccent;
+  const calloutBorder = palette.isDark
+    ? palette.surfaceBorder
+    : palette.calloutBg || secondaryAccent;
 
   return {
     isBookend,

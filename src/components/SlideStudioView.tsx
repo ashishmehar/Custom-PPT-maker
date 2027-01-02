@@ -46,6 +46,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { PRESET_THEMES } from '../data/presets';
 import {
   DiagramPin,
   GeneratedDeck,
@@ -55,6 +56,7 @@ import {
   Slide,
   SlideImageOverlay,
   SlideLayout,
+  ThemePalette,
   UploadedNoteImage,
 } from '../types/deck';
 import { getImageAspectRatio, optimizeOverlayImageFile } from '../utils/imageEnhance';
@@ -140,6 +142,7 @@ interface SlideStudioViewProps {
   onUpdateDeck: (deck: GeneratedDeck) => void;
   onOpenExport: () => void;
   onActiveSlideChange?: (index: number) => void;
+  onPaletteSelect?: (palette: ThemePalette) => void;
 }
 
 const LAYOUT_OPTIONS: Array<{ value: SlideLayout; label: string }> = [
@@ -174,6 +177,7 @@ export default function SlideStudioView({
   onUpdateDeck,
   onOpenExport,
   onActiveSlideChange,
+  onPaletteSelect,
 }: SlideStudioViewProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [showAnswers, setShowAnswers] = useState(true);
@@ -184,6 +188,7 @@ export default function SlideStudioView({
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [showRibbonAddMenu, setShowRibbonAddMenu] = useState(false);
   const [showTranslateMenu, setShowTranslateMenu] = useState(false);
+  const [showThemeMenu, setShowThemeMenu] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [translateNotice, setTranslateNotice] = useState<{
     tone: 'ok' | 'error';
@@ -1879,9 +1884,66 @@ export default function SlideStudioView({
               aria-label="Deck title"
               className="font-display text-sm md:text-base font-semibold text-[#111827] bg-transparent border border-transparent hover:border-[#E2E5EB] focus:border-[#1E40AF] focus:outline-none rounded px-1.5 sm:px-2 py-1 truncate w-full sm:w-auto sm:max-w-[220px] lg:max-w-[270px]"
             />
-            <span className="hidden xl:inline text-xs text-[#64748B] whitespace-nowrap tabular-nums">
-              {deck.slides.length} slides · {deck.brandKit.palette.name}
-            </span>
+            <div className="relative hidden md:block shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowThemeMenu((v) => !v);
+                  setShowRibbonAddMenu(false);
+                  setShowTranslateMenu(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#E2E5EB] bg-[#F8FAFC] hover:bg-white text-xs text-[#334155] font-medium whitespace-nowrap transition-colors"
+                title="Switch deck theme (includes Tribal Heritage Light & Dark)"
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full border border-black/15 shrink-0"
+                  style={{ backgroundColor: deck.brandKit.palette.background }}
+                />
+                <span className="max-w-[175px] truncate">{deck.brandKit.palette.name}</span>
+                <ChevronDown className="h-3 w-3 text-[#64748B]" />
+              </button>
+              {showThemeMenu && (
+                <div className="absolute left-0 top-9 z-40 w-72 bg-white border border-[#E2E5EB] rounded-xl shadow-lg py-1.5">
+                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+                    Deck Theme
+                  </div>
+                  {PRESET_THEMES.map((theme) => {
+                    const isActive = deck.brandKit.palette.id === theme.id;
+                    return (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        onClick={() => {
+                          commitDeckUpdate({
+                            ...deck,
+                            brandKit: { ...deck.brandKit, palette: theme },
+                            updatedAt: new Date().toISOString(),
+                          });
+                          onPaletteSelect?.(theme);
+                          setShowThemeMenu(false);
+                        }}
+                        className={`w-full text-left px-3 py-2 flex items-center gap-2.5 text-xs transition-colors ${
+                          isActive ? 'bg-[#EFF6FF] text-[#1E40AF] font-semibold' : 'text-[#334155] hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        <div className="h-5 w-8 rounded border border-black/15 shrink-0 overflow-hidden grid grid-cols-2">
+                          <span style={{ backgroundColor: theme.bookendBg || theme.background }} />
+                          <span style={{ backgroundColor: theme.background }} className="flex items-center justify-center">
+                            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: theme.primary }} />
+                          </span>
+                        </div>
+                        <span className="flex-1 truncate">{theme.name}</span>
+                        {theme.isDark && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#1E293B] text-white shrink-0">
+                            Dark
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 w-full sm:w-auto justify-between sm:justify-end">

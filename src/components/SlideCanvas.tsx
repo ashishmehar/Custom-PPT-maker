@@ -887,7 +887,9 @@ function SlideCanvasSurface({
                   border:
                     slide.leftPanel?.variant === 'white'
                       ? `1px solid ${theme.surfaceBorder}`
-                      : undefined,
+                      : slide.leftPanel?.variant !== 'soft' && palette.isDark
+                        ? `1px solid ${theme.calloutBorder}`
+                        : undefined,
                 }}
               >
                 {slide.leftPanel?.eyebrow && (
@@ -3536,7 +3538,7 @@ function SlideCanvasSurface({
               }`}
               style={{
                 backgroundColor: theme.calloutIsDark ? theme.calloutBg : theme.surface,
-                borderColor: theme.calloutIsDark ? theme.calloutBg : theme.slideAccent,
+                borderColor: theme.calloutIsDark ? theme.calloutBorder : theme.slideAccent,
               }}
             >
               <div

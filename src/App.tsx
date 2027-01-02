@@ -337,8 +337,8 @@ export default function App() {
     setView('studio');
   };
 
-  const handleOpenTribalTemplate = () => {
-    const templateDeck = buildTribalHeritageTemplateDeck(brandKit);
+  const handleOpenTribalTemplate = (paletteOverride?: ThemePalette) => {
+    const templateDeck = buildTribalHeritageTemplateDeck(brandKit, paletteOverride);
     setBrandKit(templateDeck.brandKit);
     setActiveDeck(templateDeck);
     setRecentDecks((prev) => {
@@ -1262,6 +1262,7 @@ export default function App() {
             onUpdateDeck={handleUpdateDeck}
             onOpenExport={() => setIsExportOpen(true)}
             onActiveSlideChange={setActiveSlideIndex}
+            onPaletteSelect={handlePaletteSelect}
           />
         )}
 

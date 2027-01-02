@@ -1,8 +1,12 @@
-import { BrandKit, GeneratedDeck, Slide } from '../types/deck';
+import { BrandKit, GeneratedDeck, Slide, ThemePalette } from '../types/deck';
 import { PRESET_THEMES } from './presets';
 
-export function getTribalHeritageTheme() {
+export function getTribalHeritageTheme(dark = false) {
+  const targetId = dark
+    ? 'tribal-heritage-chhattisgarh-dark'
+    : 'tribal-heritage-chhattisgarh';
   return (
+    PRESET_THEMES.find((t) => t.id === targetId) ||
     PRESET_THEMES.find((t) => t.id === 'tribal-heritage-chhattisgarh') ||
     PRESET_THEMES[PRESET_THEMES.length - 1]
   );
@@ -13,12 +17,15 @@ export function getTribalHeritageTheme() {
  * PowerPoint Template Design System blueprint. Intentionally uses pure structural
  * placeholders with zero subject-specific content.
  */
-export function buildTribalHeritageTemplateDeck(currentBrandKit?: BrandKit): GeneratedDeck {
-  const palette = getTribalHeritageTheme();
+export function buildTribalHeritageTemplateDeck(
+  currentBrandKit?: BrandKit,
+  paletteOverride?: ThemePalette,
+): GeneratedDeck {
+  const palette = paletteOverride || getTribalHeritageTheme(false);
   const now = new Date().toISOString();
 
   const brandKit: BrandKit = {
-    id: 'tribal-heritage-template-kit',
+    id: palette.isDark ? 'tribal-heritage-dark-template-kit' : 'tribal-heritage-template-kit',
     instituteName: currentBrandKit?.instituteName || 'Kalpvriksha Tutorials',
     tagline: currentBrandKit?.tagline ?? '',
     classLabel: currentBrandKit?.classLabel ?? '',

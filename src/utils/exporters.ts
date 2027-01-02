@@ -748,7 +748,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
         h: 4.4,
         rectRadius: 0.14,
         fill: { color: leftFill },
-        line: isDarkLeft ? { type: 'none' } : { color: border, width: 0.75 },
+        line: isDarkLeft ? (palette.isDark ? { color: calloutBorder, width: 0.75 } : { type: 'none' }) : { color: border, width: 0.75 },
       });
       if (slide.leftPanel?.eyebrow) {
         withPptxOffset(s, offsets, 'left-eyebrow', () => {
@@ -2910,7 +2910,7 @@ async function buildPptxInstance(deck: GeneratedDeck, showAnswers = true): Promi
       );
       const formulaStr = latexToReadable(slide.formula || '');
       const fBg = theme.calloutIsDark ? calloutBg : surface;
-      const fBorder = theme.calloutIsDark ? calloutBg : primary;
+      const fBorder = theme.calloutIsDark ? calloutBorder : primary;
       const fText = theme.calloutIsDark ? calloutText : primary;
       const fCap = theme.calloutIsDark
         ? cleanHex(palette.bookendMuted || theme.calloutText)
@@ -3882,6 +3882,10 @@ function renderSlideToCanvas(
     if (!isDarkLeft) {
       ctx.lineWidth = 0.75;
       ctx.strokeStyle = theme.surfaceBorder;
+      ctx.stroke();
+    } else if (palette.isDark) {
+      ctx.lineWidth = 0.75;
+      ctx.strokeStyle = theme.calloutBorder;
       ctx.stroke();
     }
     const leftText = isDarkLeft ? theme.calloutText : theme.text;
@@ -5036,6 +5040,11 @@ function renderSlideToCanvas(
       drawRoundRect(ctx, 52, 428, 856, 52, 10);
       ctx.fillStyle = theme.calloutBg;
       ctx.fill();
+      if (palette.isDark) {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = theme.calloutBorder;
+        ctx.stroke();
+      }
       const cb = fitTextBlock(ctx, latexToReadable(slide.callout), 818, 38, {
         weight: '500',
         family: bodyFam,
@@ -5759,7 +5768,7 @@ function renderSlideToCanvas(
     ctx.fillStyle = theme.calloutIsDark ? theme.calloutBg : theme.surface;
     ctx.fill();
     ctx.lineWidth = 1.5;
-    ctx.strokeStyle = theme.calloutIsDark ? theme.calloutBg : theme.slideAccent;
+    ctx.strokeStyle = theme.calloutIsDark ? theme.calloutBorder : theme.slideAccent;
     ctx.stroke();
 
     const formulaStr = latexToReadable(slide.formula || '');
@@ -5887,6 +5896,11 @@ function renderSlideToCanvas(
       drawRoundRect(ctx, 52, 430, 856, 52, 10);
       ctx.fillStyle = theme.calloutBg;
       ctx.fill();
+      if (palette.isDark) {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = theme.calloutBorder;
+        ctx.stroke();
+      }
       const cb = fitTextBlock(ctx, latexToReadable(slide.callout), 818, 38, {
         weight: '600',
         family: bodyFam,
@@ -5958,6 +5972,11 @@ function renderSlideToCanvas(
       drawRoundRect(ctx, 52, 424, 856, 56, 10);
       ctx.fillStyle = theme.calloutBg;
       ctx.fill();
+      if (palette.isDark) {
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = theme.calloutBorder;
+        ctx.stroke();
+      }
       const cb = fitTextBlock(ctx, latexToReadable(slide.callout), 818, 42, {
         weight: '500',
         family: bodyFam,
@@ -6378,7 +6397,7 @@ export function generateSlideSvg(
       ${slide.showAccentRule ? `<rect x="104" y="172" width="84" height="5" rx="2.5" fill="${theme.slideAccent}"/>` : ''}
       ${(slide.bullets || []).slice(0, 6).map((b, i) => `<circle cx="118" cy="${262 + i * 74}" r="6" fill="${theme.slideAccent}"/><text x="142" y="${272 + i * 74}" font-family="${bodyFam}" font-size="30" fill="${theme.text}">${escapeXml(b)}</text>`).join('\n')}
       ${slide.quoteText ? `<text x="960" y="520" text-anchor="middle" font-family="${displayFam}" font-size="48" font-weight="700" fill="${theme.text}">${escapeXml(slide.quoteText)}</text>` : ''}
-      ${slide.callout ? `<rect x="104" y="846" width="1712" height="112" rx="18" fill="${theme.calloutBg}"/><text x="144" y="914" font-family="${bodyFam}" font-size="26" font-weight="500" fill="${theme.calloutText}">${escapeXml(slide.callout)}</text>` : ''}
+      ${slide.callout ? `<rect x="104" y="846" width="1712" height="112" rx="18" fill="${theme.calloutBg}"${palette.isDark ? ` stroke="${theme.calloutBorder}" stroke-width="2"` : ''}/><text x="144" y="914" font-family="${bodyFam}" font-size="26" font-weight="500" fill="${theme.calloutText}">${escapeXml(slide.callout)}</text>` : ''}
       <line x1="0" y1="992" x2="1920" y2="992" stroke="${theme.surfaceBorder}" stroke-width="1.5"/>
       <text x="104" y="1038" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${escapeXml([footerText || instituteName, classLabel].filter(Boolean).join('  ·  '))}</text>
       <text x="1816" y="1038" text-anchor="end" font-family="${bodyFam}" font-size="20" fill="${theme.textMuted}">${safeIdx + 1} / ${deck.slides.length}</text>
